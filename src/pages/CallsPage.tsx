@@ -199,7 +199,13 @@ export function CallsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate inline-flex items-center gap-1 max-w-full">
                       <span className="truncate">{contact.displayName}</span>
-                      {contact.isVerified && <VerifiedGradientBadge size={12} />}
+                      {contact.isVerified && (
+                        <VerifiedGradientBadge
+                          type={verifiedUsersMap[contact.peerId]?.verificationType || 'personal'}
+                          size={12}
+                          businessName={verifiedUsersMap[contact.peerId]?.businessLegalName}
+                        />
+                      )}
                     </p>
                     <p className="text-[11px] text-[var(--tami-text-muted)] truncate">
                       @{contact.username}
@@ -301,7 +307,11 @@ export function CallsPage() {
                       <p className="text-sm font-bold text-[var(--tami-text-primary)] truncate inline-flex items-center gap-1 max-w-full">
                         <span className="truncate">{peerName}</span>
                         {verified?.verificationStatus === 'verified' && (
-                          <VerifiedGradientBadge size={13} />
+                          <VerifiedGradientBadge
+                            type={verified.verificationType || 'personal'}
+                            size={13}
+                            businessName={verified.businessLegalName}
+                          />
                         )}
                       </p>
                       <p

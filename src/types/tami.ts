@@ -159,6 +159,27 @@ export interface CommunityAnnouncement {
   createdAtMs: number;
 }
 
+export type ProfileLinkKind = 'website' | 'social' | 'business' | 'other';
+
+export interface ProfileLinkItem {
+  id: string;
+  label: string;
+  url: string;
+  kind: ProfileLinkKind;
+}
+
+export type BusinessAdminRole = 'owner' | 'admin' | 'editor';
+
+export interface BusinessAdminMember {
+  uid: string;
+  role: BusinessAdminRole;
+  name?: string;
+  username?: string;
+  avatarUrl?: string;
+  addedAtMs: number;
+  addedBy: string;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -168,6 +189,18 @@ export interface UserProfile {
   bio: string;
   location: string;
   roleLabel: string;
+  accountKind?: 'personal' | 'business';
+  category?: string;
+  website?: string;
+  publicContact?: string;
+  links?: ProfileLinkItem[];
+  pinnedPostId?: string | null;
+  featuredJournalId?: string | null;
+  featuredEventId?: string | null;
+  featuredLink?: ProfileLinkItem | null;
+  importantNotice?: string;
+  businessAdmins?: BusinessAdminMember[];
+  businessAdminUids?: string[];
   avatarUrl?: string;
   coverUrl?: string;
   avatarStoragePath?: string;
@@ -195,9 +228,10 @@ export type PostPrivacy = 'public' | 'followers' | 'private';
 export interface PostMediaItem {
   id: string;
   url: string;
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'file';
   name?: string;
   size?: number;
+  mimeType?: string;
   storagePath?: string;
   assetId?: string;
   publicId?: string;
@@ -371,7 +405,60 @@ export interface PostItem {
   isSaved: boolean;
   isFollowingAuthor: boolean;
   isFeatured?: boolean;
+  isPinned?: boolean;
+  pinnedAtMs?: number | null;
+  postedByUid?: string;
+  postedByName?: string;
   comments: PostComment[];
+}
+
+export type JournalVisibility = 'public' | 'followers' | 'friends' | 'private' | 'custom';
+export type JournalStatus = 'active' | 'archived' | 'deleted';
+
+export interface JournalItem {
+  id: string;
+  journal_id: string;
+  author_id: string;
+  authorName: string;
+  authorUsername: string;
+  authorAvatar?: string;
+  postedByUid?: string;
+  postedByName?: string;
+  content: string;
+  media_assets: PostMediaItem[];
+  visibility: JournalVisibility;
+  allowed_viewer_ids?: string[];
+  created_at: string;
+  updated_at: string;
+  expires_at?: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+  expiresAtMs?: number | null;
+  status: JournalStatus;
+  is_featured?: boolean;
+  notify_audience?: boolean;
+}
+
+export interface ProfileEventItem {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorAvatar?: string;
+  title: string;
+  description: string;
+  startAtMs: number;
+  endAtMs?: number | null;
+  location?: string;
+  onlineUrl?: string;
+  coverUrl?: string;
+  visibility: 'public' | 'followers';
+  attendeeIds: string[];
+  interestedIds: string[];
+  isFeatured?: boolean;
+  status: 'active' | 'cancelled';
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
 export interface CommunityGroup {
@@ -607,12 +694,13 @@ export interface CallHistoryItem {
 
 export interface NotificationItem {
   id: string;
-  type: 'like' | 'comment' | 'reply' | 'follow' | 'community' | 'system';
+  type: 'like' | 'comment' | 'reply' | 'follow' | 'community' | 'journal' | 'system';
   recipientId?: string;
   actorId?: string;
   actorName: string;
   actorAvatar?: string;
   postId?: string;
+  journalId?: string;
   titleVi: string;
   titleEn: string;
   bodyVi: string;

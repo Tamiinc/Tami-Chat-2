@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Check,
+  Download,
   Edit3,
   Eye,
+  FileText,
   Heart,
   MessageSquare,
+  Pin,
   Reply,
   Send,
   Share2,
@@ -28,14 +31,20 @@ import {
   recordFirestorePostView,
   subscribePostComments,
 } from '@/src/lib/firebase/socialService';
+import { formatFileSize, getFileCategoryMeta } from '@/src/lib/firebase/storageService';
 import type { PostComment, PostItem, PostMediaItem, PostPrivacy } from '@/src/types/tami';
 
 interface PostCardProps {
   post: PostItem;
   compact?: boolean;
+  canManageAsBusinessAdmin?: boolean;
 }
 
-export function PostCard({ post, compact = false }: PostCardProps) {
+export function PostCard({
+  post,
+  compact = false,
+  canManageAsBusinessAdmin = false,
+}: PostCardProps) {
   const {
     isAuthenticated,
     followingIds,
@@ -45,6 +54,7 @@ export function PostCard({ post, compact = false }: PostCardProps) {
     addCommentToPost,
     deleteCommentFromPost,
     editPost,
+    togglePinPost,
     removePost,
     sharePost,
     openUserProfile,
@@ -77,6 +87,7 @@ export function PostCard({ post, compact = false }: PostCardProps) {
   const cardAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const isOwnPost = isAuthenticated && post.authorId === currentUser.id;
+  const canManagePost = isOwnPost || (isAuthenticated && canManageAsBusinessAdmin);
   const isFollowingAuthor = followingIds.includes(post.authorId);
   const displayAuthorName = isOwnPost ? currentUser.name : post.authorName;
   const displayAuthorUsername = isOwnPost ? currentUser.username : post.authorUsername;
@@ -223,9 +234,24 @@ export function PostCard({ post, compact = false }: PostCardProps) {
     return optimisticViewAdded && base === 0 ? 1 : base;
   }, [post.viewsCount, optimisticViewAdded]);
 
+  const visualMedia = useMemo(
+    () => mediaList.filter((m) => m.type === 'image' || m.type === 'video'),
+    [mediaList]
+  );
+  const fileMedia = useMemo(
+    () => mediaList.filter((m) => m.type === 'file'),
+    [mediaList]
+  );
+
   return (
     <GlassCard padding={compact ? 'sm' : 'md'} className="space-y-4">
       <div ref={cardAnchorRef} className="sr-only" aria-hidden="true" />
+      {post.isPinned && (
+        <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#FF6500] bg-[#FF6500]/10 border border-[#FF6500]/25 px-2.5 py-1 rounded-lg">
+          <Pin strokeWidth={TAMI_ICON_STROKE} className="w-3 h-3" />
+          <span>Bài viết đã ghim</span>
+        </div>
+      )}
       {/* Header: Author, Timestamp, Privacy & Owner / Follow Actions */}
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -308,8 +334,21 @@ export function PostCard({ post, compact = false }: PostCardProps) {
             </button>
           )}
 
-          {isOwnPost && (
+          {canManagePost && (
             <>
+              <button
+                type="button"
+                onClick={() => void togglePinPost(post)}
+                aria-label={post.isPinned ? 'Bỏ ghim bài viết' : 'Ghim bài viết'}
+                title={post.isPinned ? 'Bỏ ghim bài viết' : 'Ghim bài viết'}
+                className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center transition-all active:scale-95 ${
+                  post.isPinned
+                    ? 'text-[#FF6500] bg-[#FF6500]/12'
+                    : 'text-[var(--tami-text-muted)] hover:text-[var(--tami-text-primary)] hover:bg-[var(--tami-glass-subtle)]'
+                }`}
+              >
+                <Pin strokeWidth={TAMI_ICON_STROKE} className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -357,7 +396,7 @@ export function PostCard({ post, compact = false }: PostCardProps) {
       </div>
 
       {/* Inline Delete Confirmation */}
-      {confirmDelete && isOwnPost && (
+      {confirmDelete && canManagePost && (
         <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-red-500/10 border border-red-500/25 text-xs">
           <span className="font-semibold text-red-500">Xác nhận xóa vĩnh viễn bài viết này?</span>
           <div className="flex items-center gap-2 shrink-0">
@@ -381,7 +420,7 @@ export function PostCard({ post, compact = false }: PostCardProps) {
       )}
 
       {/* Inline Post Editor */}
-      {editing && isOwnPost ? (
+      {editing && canManagePost ? (
         <form onSubmit={handleSaveEdit} className="space-y-3 tami-glass-subtle p-3.5 rounded-2xl">
           <textarea
             rows={3}
@@ -394,10 +433,15 @@ export function PostCard({ post, compact = false }: PostCardProps) {
               {editMedia.map((m) => (
                 <div
                   key={m.id}
-                  className="relative w-20 h-20 rounded-xl overflow-hidden border border-[var(--tami-glass-border)] bg-black/30"
+                  className="relative w-20 h-20 rounded-xl overflow-hidden border border-[var(--tami-glass-border)] bg-black/30 flex items-center justify-center"
                 >
                   {m.type === 'video' ? (
                     <video src={m.url} className="w-full h-full object-cover" />
+                  ) : m.type === 'file' ? (
+                    <div className="p-1.5 text-center text-[10px] text-[var(--tami-text-secondary)] truncate w-full">
+                      <FileText className="w-5 h-5 mx-auto mb-0.5 text-[#FF6500]" />
+                      <span className="truncate block">{m.name || 'Tệp'}</span>
+                    </div>
                   ) : (
                     <img src={m.url} alt={m.name || 'media'} className="w-full h-full object-cover" />
                   )}
@@ -477,13 +521,13 @@ export function PostCard({ post, compact = false }: PostCardProps) {
       )}
 
       {/* Multi-Media Gallery (Images + Videos) */}
-      {mediaList.length > 0 && (
+      {visualMedia.length > 0 && (
         <div
           className={`grid gap-2 ${
-            mediaList.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+            visualMedia.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
           }`}
         >
-          {mediaList.map((m) =>
+          {visualMedia.map((m) =>
             m.type === 'video' ? (
               <div
                 key={m.id}
@@ -513,6 +557,48 @@ export function PostCard({ post, compact = false }: PostCardProps) {
               </button>
             )
           )}
+        </div>
+      )}
+
+      {/* Safe Document / File Attachments */}
+      {fileMedia.length > 0 && (
+        <div className="space-y-2">
+          {fileMedia.map((fileItem) => {
+            const meta = getFileCategoryMeta(fileItem.name, fileItem.mimeType);
+            const safeHref = /^https?:\/\//i.test(fileItem.url) ? fileItem.url : '#';
+            return (
+              <a
+                key={fileItem.id}
+                href={safeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                download={fileItem.name || 'tami-attachment'}
+                className="flex items-center justify-between gap-3 p-3 rounded-xl tami-glass-subtle border border-[var(--tami-glass-border)] hover:border-[#FF6500]/45 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${meta.badgeClass}`}
+                  >
+                    {meta.label}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate group-hover:text-[var(--tami-accent-text)]">
+                      {fileItem.name || 'Tài liệu đính kèm'}
+                    </p>
+                    {typeof fileItem.size === 'number' && fileItem.size > 0 && (
+                      <p className="text-[11px] text-[var(--tami-text-muted)]">
+                        {formatFileSize(fileItem.size)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <Download
+                  strokeWidth={TAMI_ICON_STROKE}
+                  className="w-4 h-4 text-[var(--tami-text-muted)] group-hover:text-[#FF6500] shrink-0"
+                />
+              </a>
+            );
+          })}
         </div>
       )}
 
@@ -587,7 +673,15 @@ export function PostCard({ post, compact = false }: PostCardProps) {
                 const replies = repliesByParent.get(comment.id) || [];
                 const canDeleteTop =
                   isAuthenticated &&
-                  (comment.authorId === currentUser.id || post.authorId === currentUser.id);
+                  (comment.authorId === currentUser.id || post.authorId === currentUser.id || canManageAsBusinessAdmin);
+                const commentVerif =
+                  comment.authorId === currentUser.id && currentUser.verificationStatus === 'verified'
+                    ? {
+                        verificationStatus: 'verified' as const,
+                        verificationType: currentUser.verificationType || 'personal',
+                        businessLegalName: currentUser.businessLegalName,
+                      }
+                    : verifiedUsersMap[comment.authorId];
 
                 return (
                   <div key={comment.id} className="space-y-2">
@@ -601,7 +695,7 @@ export function PostCard({ post, compact = false }: PostCardProps) {
                       </button>
                       <div className="flex-1 min-w-0 text-sm rounded-2xl tami-glass-subtle px-3 py-2">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 text-xs min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs min-w-0 flex-wrap">
                             <button
                               type="button"
                               onClick={() => openUserProfile(comment.authorId)}
@@ -609,6 +703,13 @@ export function PostCard({ post, compact = false }: PostCardProps) {
                             >
                               {comment.authorName}
                             </button>
+                            {commentVerif?.verificationStatus === 'verified' && (
+                              <VerifiedGradientBadge
+                                type={commentVerif.verificationType || 'personal'}
+                                size={13}
+                                businessName={commentVerif.businessLegalName}
+                              />
+                            )}
                             <span className="text-[var(--tami-text-muted)] shrink-0">
                               · {comment.createdAt}
                             </span>
@@ -652,7 +753,15 @@ export function PostCard({ post, compact = false }: PostCardProps) {
                         {replies.map((rep) => {
                           const canDeleteRep =
                             isAuthenticated &&
-                            (rep.authorId === currentUser.id || post.authorId === currentUser.id);
+                            (rep.authorId === currentUser.id || post.authorId === currentUser.id || canManageAsBusinessAdmin);
+                          const repVerif =
+                            rep.authorId === currentUser.id && currentUser.verificationStatus === 'verified'
+                              ? {
+                                  verificationStatus: 'verified' as const,
+                                  verificationType: currentUser.verificationType || 'personal',
+                                  businessLegalName: currentUser.businessLegalName,
+                                }
+                              : verifiedUsersMap[rep.authorId];
                           return (
                             <div key={rep.id} className="flex items-start gap-2">
                               <button
@@ -672,6 +781,13 @@ export function PostCard({ post, compact = false }: PostCardProps) {
                                     >
                                       {rep.authorName}
                                     </button>
+                                    {repVerif?.verificationStatus === 'verified' && (
+                                      <VerifiedGradientBadge
+                                        type={repVerif.verificationType || 'personal'}
+                                        size={13}
+                                        businessName={repVerif.businessLegalName}
+                                      />
+                                    )}
                                     {rep.replyToName && (
                                       <span className="text-[var(--tami-accent-text)] font-semibold truncate">
                                         @{rep.replyToName}

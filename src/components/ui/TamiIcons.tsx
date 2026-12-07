@@ -258,11 +258,19 @@ export function VerifiedGradientBadge({
     ? `Doanh nghiệp đã xác minh${businessName ? ` · ${businessName}` : ''}`
     : 'Tài khoản cá nhân đã xác minh';
 
+  // Crisp 12-tooth jagged starburst seal (đường viền răng cưa rõ nét)
+  const personalStarburstPath =
+    'M12 1.25L14.12 3.12L16.92 2.48L17.95 5.15L20.72 5.95L20.38 8.8L22.55 10.75L20.92 13.15L21.88 15.88L19.25 17.08L18.78 19.9L15.92 19.72L14.2 22.02L11.65 20.68L8.95 21.88L7.52 19.38L4.65 19.22L4.48 16.36L2 14.88L3.24 12.28L1.88 9.7L4.25 8.05L4.2 5.18L7.02 4.68L8.38 2.15L11.02 3.05L12 1.25Z';
+
+  // Crisp faceted business jagged seal
+  const businessStarburstPath =
+    'M12 1.35L14.48 2.96L17.35 2.45L18.45 5.15L21.15 6.25L20.64 9.12L22.45 11.45L20.64 13.78L21.15 16.65L18.45 17.75L17.35 20.45L14.48 19.94L12 21.85L9.52 19.94L6.65 20.45L5.55 17.75L2.85 16.65L3.36 13.78L1.55 11.45L3.36 9.12L2.85 6.25L5.55 5.15L6.65 2.45L9.52 2.96L12 1.35Z';
+
   return (
     <span
       title={label}
       aria-label={label}
-      className={`inline-flex items-center justify-center shrink-0 align-middle ${className}`}
+      className={`inline-flex items-center justify-center shrink-0 align-middle drop-shadow-[0_1px_2px_rgba(0,0,0,0.22)] ${className}`}
     >
       <svg
         width={size}
@@ -281,21 +289,27 @@ export function VerifiedGradientBadge({
             <stop offset="100%" stopColor="#FFF700" />
           </linearGradient>
         </defs>
-        {isBusiness ? (
-          <path
-            d="M12 2.2L4.2 5.4V11.3C4.2 16.4 7.5 20.9 12 22.3C16.5 20.9 19.8 16.4 19.8 11.3V5.4L12 2.2Z"
-            fill={`url(#${gradId})`}
-          />
-        ) : (
-          <path
-            d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z"
-            fill={`url(#${gradId})`}
+        <path
+          d={isBusiness ? businessStarburstPath : personalStarburstPath}
+          fill={`url(#${gradId})`}
+          stroke="rgba(255,255,255,0.28)"
+          strokeWidth="0.6"
+          strokeLinejoin="round"
+        />
+        {isBusiness && (
+          <circle
+            cx="12"
+            cy="11.7"
+            r="6.2"
+            stroke="rgba(255,255,255,0.34)"
+            strokeWidth="0.75"
+            fill="none"
           />
         )}
         <path
-          d="M8.7 12.2L10.9 14.5L15.6 9.5"
+          d="M8.45 11.95L10.8 14.35L15.75 9.25"
           stroke="#FFFFFF"
-          strokeWidth="2.35"
+          strokeWidth="2.45"
           strokeLinecap="round"
           strokeLinejoin="round"
         />

@@ -21,6 +21,7 @@ import {
   extractCloudinaryPublicId,
   isOwnedCloudinaryPublicId,
 } from './cloudinary.js';
+import { getProfileOperatorPermission } from './profileAuthHelper.js';
 
 const ALLOWED_PRIVACIES = new Set(['public', 'followers', 'private']);
 
@@ -49,8 +50,9 @@ function sanitizeMediaArray(media: unknown): Array<Record<string, unknown>> {
     .map((m, idx) => ({
       id: typeof m.id === 'string' && m.id ? m.id.slice(0, 80) : `media-${Date.now()}-${idx}`,
       url: String(m.url),
-      type: m.type === 'video' ? 'video' : 'image',
+      type: m.type === 'video' ? 'video' : m.type === 'file' ? 'file' : 'image',
       ...(typeof m.name === 'string' ? { name: m.name.slice(0, 160) } : {}),
+      ...(typeof m.mimeType === 'string' ? { mimeType: m.mimeType.slice(0, 120) } : {}),
       ...(typeof m.size === 'number' && Number.isFinite(m.size) ? { size: m.size } : {}),
       ...(typeof m.storagePath === 'string' && !m.storagePath.includes('..')
         ? { storagePath: m.storagePath.slice(0, 320) }
@@ -72,9 +74,10 @@ function sanitizeMediaArray(media: unknown): Array<Record<string, unknown>> {
 
 async function cleanupRemovedPostMedia(
   mediaItems: any[],
-  ownerUid: string,
+  ownerUids: string[],
   dbToken: string | null
 ): Promise<void> {
+  const uniqueOwners = Array.from(new Set(ownerUids.filter(Boolean)));
   for (const m of mediaItems) {
     const publicId = extractCloudinaryPublicId({
       publicId: m?.publicId,
@@ -82,13 +85,20 @@ async function cleanupRemovedPostMedia(
       url: m?.url,
     });
 
-    if (publicId && isOwnedCloudinaryPublicId(publicId, ownerUid)) {
-      await deleteCloudinaryImage({ publicId, ownerUid }).catch((err) => {
-        logServerError('post_media_cloudinary_cleanup_failed', err, { publicId, ownerUid });
+    const matchedCloudinaryOwner = publicId
+      ? uniqueOwners.find((uid) => isOwnedCloudinaryPublicId(publicId, uid))
+      : undefined;
+
+    if (publicId && matchedCloudinaryOwner) {
+      await deleteCloudinaryImage({ publicId, ownerUid: matchedCloudinaryOwner }).catch((err) => {
+        logServerError('post_media_cloudinary_cleanup_failed', err, {
+          publicId,
+          ownerUid: matchedCloudinaryOwner,
+        });
       });
     } else if (
       typeof m?.storagePath === 'string' &&
-      m.storagePath.startsWith(`post_media/${ownerUid}/`)
+      uniqueOwners.some((uid) => m.storagePath.startsWith(`post_media/${uid}/`))
     ) {
       await deleteStorageObjectOptional(m.storagePath);
     }
@@ -99,7 +109,7 @@ async function cleanupRemovedPostMedia(
           `media_assets/${encodeURIComponent(m.assetId)}`,
           dbToken
         );
-        if (assetSnap.exists && assetSnap.data?.ownerId === ownerUid) {
+        if (assetSnap.exists && uniqueOwners.includes(String(assetSnap.data?.ownerId || ''))) {
           await firestoreDeleteDoc(`media_assets/${encodeURIComponent(m.assetId)}`, dbToken);
         }
       } catch {
@@ -112,9 +122,9 @@ async function cleanupRemovedPostMedia(
 /**
  * HTTP API for Tami Chat Posts:
  * - GET    /api/posts?limit=20  -> Lists public posts (plus caller own posts if authenticated)
- * - POST   /api/posts           -> Creates post as authenticated author
- * - PATCH  /api/posts           -> Edits own post (content, privacy, media) & cleans removed assets
- * - DELETE /api/posts           -> Deletes own post & cleans up owned Cloudinary/Storage attachments
+ * - POST   /api/posts           -> Creates post as authenticated author or authorized business admin
+ * - PATCH  /api/posts           -> Edits post (content, privacy, media, pin/feature) & cleans removed assets
+ * - DELETE /api/posts           -> Deletes post & cleans up owned Cloudinary/Storage attachments
  */
 export async function handlePostsRequest(
   req: ServerFunctionRequest & { query?: Record<string, string | string[] | undefined> }
@@ -192,32 +202,66 @@ export async function handlePostsRequest(
       const content = typeof body.content === 'string' ? body.content.trim().slice(0, 10000) : '';
       const privacy = ALLOWED_PRIVACIES.has(body.privacy) ? body.privacy : 'public';
       const media = sanitizeMediaArray(body.media);
+      const requestedAuthorId =
+        typeof body.targetAuthorId === 'string' && body.targetAuthorId.trim()
+          ? body.targetAuthorId.trim()
+          : user.uid;
 
       if (!content && media.length === 0) {
         return createJsonResponse(400, {
           requestId,
           error: 'EMPTY_POST',
-          message: 'Bài viết phải có nội dung văn bản hoặc tệp ảnh/video đính kèm.',
+          message: 'Bài viết phải có nội dung văn bản hoặc tệp đính kèm.',
         });
       }
 
-      const userDoc = await firestoreGetDoc(`users/${encodeURIComponent(user.uid)}`, dbToken);
+      const operator = await getProfileOperatorPermission({
+        actorUid: user.uid,
+        targetProfileId: requestedAuthorId,
+        dbToken,
+      });
+      if (!operator.authorized) {
+        return createJsonResponse(403, {
+          requestId,
+          error: 'FORBIDDEN_NOT_AUTHORIZED',
+          message: 'Bạn không có quyền đăng bài thay cho hồ sơ này.',
+        });
+      }
+
+      const targetDoc =
+        operator.profileData ||
+        (await firestoreGetDoc(`users/${encodeURIComponent(requestedAuthorId)}`, dbToken).catch(
+          () => ({ data: null })
+        )).data;
+      const actorDoc =
+        requestedAuthorId === user.uid
+          ? targetDoc
+          : (await firestoreGetDoc(`public_profiles/${encodeURIComponent(user.uid)}`, dbToken).catch(
+              () => ({ data: null })
+            )).data;
+
       const authorName = String(
-        userDoc.data?.name || user.name || 'Thành viên Tami Chat'
+        targetDoc?.name || targetDoc?.displayName || user.name || 'Thành viên Tami Chat'
       ).slice(0, 100);
       const authorUsername = String(
-        userDoc.data?.username || user.uid.slice(0, 10)
+        targetDoc?.username || requestedAuthorId.slice(0, 10)
       ).slice(0, 60);
+      const actorName = String(
+        actorDoc?.name || actorDoc?.displayName || user.name || 'Quản trị viên'
+      ).slice(0, 100);
       const nowMs = Date.now();
       const firstImage = media.find((m) => m.type === 'image')?.url || null;
 
       const created = await firestoreCreateDoc(
         'posts',
         {
-          authorId: user.uid,
+          authorId: requestedAuthorId,
           authorName,
           authorUsername,
-          authorAvatar: userDoc.data?.avatarUrl || null,
+          authorAvatar: targetDoc?.avatarUrl || null,
+          ...(requestedAuthorId !== user.uid
+            ? { postedByUid: user.uid, postedByName: actorName }
+            : {}),
           communityId: typeof body.communityId === 'string' ? body.communityId : null,
           communityName: typeof body.communityName === 'string' ? body.communityName : null,
           privacy,
@@ -229,14 +273,25 @@ export async function handlePostsRequest(
           sharesCount: 0,
           viewsCount: 0,
           isFeatured: false,
+          isPinned: false,
+          pinnedAtMs: null,
           createdAtMs: nowMs,
           updatedAtMs: nowMs,
         },
         dbToken
       );
 
-      logServerEvent('post_created', { requestId, postId: created.id, uid: user.uid });
-      return createJsonResponse(201, { requestId, id: created.id, post: { id: created.id, ...created.data } });
+      logServerEvent('post_created', {
+        requestId,
+        postId: created.id,
+        uid: user.uid,
+        authorId: requestedAuthorId,
+      });
+      return createJsonResponse(201, {
+        requestId,
+        id: created.id,
+        post: { id: created.id, ...created.data },
+      });
     }
 
     if (method === 'PATCH') {
@@ -248,7 +303,14 @@ export async function handlePostsRequest(
       if (!existing.exists || !existing.data) {
         return createJsonResponse(404, { requestId, error: 'POST_NOT_FOUND' });
       }
-      if (existing.data.authorId !== user.uid) {
+
+      const authorId = String(existing.data.authorId || '');
+      const operator = await getProfileOperatorPermission({
+        actorUid: user.uid,
+        targetProfileId: authorId,
+        dbToken,
+      });
+      if (!operator.authorized) {
         return createJsonResponse(403, {
           requestId,
           error: 'FORBIDDEN_NOT_AUTHOR',
@@ -276,28 +338,41 @@ export async function handlePostsRequest(
 
       const firstImage = nextMedia.find((m: any) => m.type === 'image')?.url || null;
       const nowMs = Date.now();
+      const patchData: Record<string, unknown> = {
+        content,
+        privacy,
+        media: nextMedia,
+        imageUrl: firstImage,
+        updatedAtMs: nowMs,
+      };
+      const maskPaths = ['content', 'privacy', 'media', 'imageUrl', 'updatedAtMs'];
+
+      if (typeof body.isPinned === 'boolean') {
+        patchData.isPinned = body.isPinned;
+        patchData.pinnedAtMs = body.isPinned ? nowMs : null;
+        maskPaths.push('isPinned', 'pinnedAtMs');
+      }
+      if (typeof body.isFeatured === 'boolean') {
+        patchData.isFeatured = body.isFeatured;
+        maskPaths.push('isFeatured');
+      }
+
       await firestoreSetDoc(
         `posts/${encodeURIComponent(postId)}`,
-        {
-          content,
-          privacy,
-          media: nextMedia,
-          imageUrl: firstImage,
-          updatedAtMs: nowMs,
-        },
+        patchData,
         dbToken,
-        ['content', 'privacy', 'media', 'imageUrl', 'updatedAtMs']
+        maskPaths
       );
 
       if (body.media !== undefined && prevMedia.length > 0) {
         const nextIds = new Set(nextMedia.map((m: any) => String(m.id)));
         const removedItems = prevMedia.filter((m: any) => !nextIds.has(String(m?.id)));
         if (removedItems.length > 0) {
-          await cleanupRemovedPostMedia(removedItems, user.uid, dbToken);
+          await cleanupRemovedPostMedia(removedItems, [user.uid, authorId], dbToken);
         }
       }
 
-      logServerEvent('post_updated', { requestId, postId, uid: user.uid });
+      logServerEvent('post_updated', { requestId, postId, uid: user.uid, authorId });
       return createJsonResponse(200, { requestId, ok: true, postId, updatedAtMs: nowMs });
     }
 
@@ -316,7 +391,13 @@ export async function handlePostsRequest(
       if (!existing.exists || !existing.data) {
         return createJsonResponse(404, { requestId, error: 'POST_NOT_FOUND' });
       }
-      if (existing.data.authorId !== user.uid) {
+      const authorId = String(existing.data.authorId || '');
+      const operator = await getProfileOperatorPermission({
+        actorUid: user.uid,
+        targetProfileId: authorId,
+        dbToken,
+      });
+      if (!operator.authorized) {
         return createJsonResponse(403, {
           requestId,
           error: 'FORBIDDEN_NOT_AUTHOR',
@@ -326,9 +407,9 @@ export async function handlePostsRequest(
 
       await firestoreDeleteDoc(`posts/${encodeURIComponent(postId)}`, dbToken);
       const mediaItems = Array.isArray(existing.data.media) ? existing.data.media : [];
-      await cleanupRemovedPostMedia(mediaItems, user.uid, dbToken);
+      await cleanupRemovedPostMedia(mediaItems, [user.uid, authorId], dbToken);
 
-      logServerEvent('post_deleted', { requestId, postId, uid: user.uid });
+      logServerEvent('post_deleted', { requestId, postId, uid: user.uid, authorId });
       return createJsonResponse(200, { requestId, ok: true, postId });
     }
 

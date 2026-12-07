@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  BookOpenText,
   CheckCheck,
   Compass,
   Heart,
@@ -141,9 +142,11 @@ export function NotificationsPage() {
                     ? Reply
                     : item.type === 'follow'
                       ? UserPlus
-                      : item.type === 'community'
-                        ? Compass
-                        : Info;
+                      : item.type === 'journal'
+                        ? BookOpenText
+                        : item.type === 'community'
+                          ? Compass
+                          : Info;
 
             return (
               <button

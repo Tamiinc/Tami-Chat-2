@@ -7,6 +7,8 @@ import { handleLiveKitTokenRequest } from './lib/server/livekitToken.js';
 import { handleCleanupExpiredRequest } from './lib/server/cleanupExpiredMessages.js';
 import { handleAiRouterRequest } from './lib/server/aiRouter.js';
 import { handlePostsRequest } from './lib/server/postsHandler.js';
+import { handleJournalsRequest } from './lib/server/journalsHandler.js';
+import { handleEventsRequest } from './lib/server/eventsHandler.js';
 import { handleMediaRequest } from './lib/server/mediaHandler.js';
 import { handleFilesRequest } from './lib/server/filesHandler.js';
 import { handleVerificationRequest } from './lib/server/verificationHandler.js';
@@ -55,6 +57,36 @@ async function startServer() {
   // Posts CRUD & Ownership API
   app.all('/api/posts', async (req, res) => {
     const result = await handlePostsRequest({
+      httpMethod: req.method.toUpperCase(),
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      body: req.method === 'GET' ? null : JSON.stringify(req.body ?? {}),
+      query: req.query as Record<string, string | string[] | undefined>,
+    });
+
+    for (const [k, v] of Object.entries(result.headers)) {
+      res.setHeader(k, v);
+    }
+    return res.status(result.statusCode).send(result.body);
+  });
+
+  // Journals (Nhật ký) CRUD & Privacy API
+  app.all('/api/journals', async (req, res) => {
+    const result = await handleJournalsRequest({
+      httpMethod: req.method.toUpperCase(),
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      body: req.method === 'GET' ? null : JSON.stringify(req.body ?? {}),
+      query: req.query as Record<string, string | string[] | undefined>,
+    });
+
+    for (const [k, v] of Object.entries(result.headers)) {
+      res.setHeader(k, v);
+    }
+    return res.status(result.statusCode).send(result.body);
+  });
+
+  // Profile & Business Events CRUD & RSVP API
+  app.all('/api/events', async (req, res) => {
+    const result = await handleEventsRequest({
       httpMethod: req.method.toUpperCase(),
       headers: req.headers as Record<string, string | string[] | undefined>,
       body: req.method === 'GET' ? null : JSON.stringify(req.body ?? {}),

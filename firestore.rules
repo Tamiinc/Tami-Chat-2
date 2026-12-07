@@ -28,10 +28,56 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + authorId));
     }
 
+    function authorFollowsViewer(authorId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/follows/$(authorId + '_' + request.auth.uid));
+    }
+
+    function isBusinessProfileAdmin(authorId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/public_profiles/$(authorId))
+        && ('businessAdminUids' in get(/databases/$(database)/documents/public_profiles/$(authorId)).data)
+        && get(/databases/$(database)/documents/public_profiles/$(authorId)).data.businessAdminUids is list
+        && request.auth.uid in get(/databases/$(database)/documents/public_profiles/$(authorId)).data.businessAdminUids;
+    }
+
     function canReadPostData(data) {
       return data.get('privacy', '') == 'public'
-        || (isAuthenticated() && data.get('authorId', '') == request.auth.uid)
+        || (isAuthenticated() && (data.get('authorId', '') == request.auth.uid || isBusinessProfileAdmin(data.get('authorId', ''))))
         || (data.get('privacy', '') == 'followers' && followsAuthor(data.get('authorId', '')));
+    }
+
+    function canReadJournalData(data) {
+      return (
+        isAuthenticated() && (
+          data.get('author_id', '') == request.auth.uid
+          || isBusinessProfileAdmin(data.get('author_id', ''))
+        )
+      ) || (
+        data.get('status', 'active') == 'active'
+        && (!('expiresAtMs' in data) || data.expiresAtMs == null || request.time.toMillis() <= data.expiresAtMs)
+        && (
+          data.get('visibility', '') == 'public'
+          || (data.get('visibility', '') == 'followers' && followsAuthor(data.get('author_id', '')))
+          || (data.get('visibility', '') == 'friends' && followsAuthor(data.get('author_id', '')) && authorFollowsViewer(data.get('author_id', '')))
+          || (data.get('visibility', '') == 'custom' && isAuthenticated() && ('allowed_viewer_ids' in data) && data.allowed_viewer_ids is list && request.auth.uid in data.allowed_viewer_ids)
+        )
+      );
+    }
+
+    function canReadEventData(data) {
+      return (
+        isAuthenticated() && (
+          data.get('authorId', '') == request.auth.uid
+          || isBusinessProfileAdmin(data.get('authorId', ''))
+        )
+      ) || (
+        data.get('status', 'active') == 'active'
+        && (
+          data.get('visibility', 'public') == 'public'
+          || (data.get('visibility', '') == 'followers' && followsAuthor(data.get('authorId', '')))
+        )
+      );
     }
 
     function conversationExists(convId) {
@@ -102,9 +148,19 @@ service cloud.firestore {
                     && (!('verificationStatus' in request.resource.data) || request.resource.data.verificationStatus == 'unverified')
                     && !('verificationType' in request.resource.data)
                     && !('verifiedAtMs' in request.resource.data)
+                    && (!('accountKind' in request.resource.data) || request.resource.data.accountKind in ['personal', 'business'])
+                    && (!('category' in request.resource.data) || request.resource.data.category == null || (request.resource.data.category is string && request.resource.data.category.size() <= 100))
+                    && (!('website' in request.resource.data) || request.resource.data.website == null || (request.resource.data.website is string && request.resource.data.website.size() <= 300))
+                    && (!('publicContact' in request.resource.data) || request.resource.data.publicContact == null || (request.resource.data.publicContact is string && request.resource.data.publicContact.size() <= 200))
+                    && (!('links' in request.resource.data) || (request.resource.data.links is list && request.resource.data.links.size() <= 12))
+                    && (!('businessAdmins' in request.resource.data) || (request.resource.data.businessAdmins is list && request.resource.data.businessAdmins.size() <= 20))
+                    && (!('businessAdminUids' in request.resource.data) || (request.resource.data.businessAdminUids is list && request.resource.data.businessAdminUids.size() <= 20))
                     && request.resource.data.keys().hasOnly([
                       'uid', 'name', 'displayName', 'username', 'email', 'bio', 'location',
-                      'roleLabel', 'avatarUrl', 'coverUrl', 'avatarStoragePath', 'coverStoragePath',
+                      'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                      'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                      'businessAdmins', 'businessAdminUids',
+                      'avatarUrl', 'coverUrl', 'avatarStoragePath', 'coverStoragePath',
                       'joinedAt', 'postsCount', 'followersCount', 'followingCount',
                       'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'searchName', 'searchUsername',
                       'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
@@ -126,12 +182,23 @@ service cloud.firestore {
                       && (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() > 0 && request.resource.data.username.size() <= 50))
                       && (!('bio' in request.resource.data) || request.resource.data.bio == null || (request.resource.data.bio is string && request.resource.data.bio.size() <= 500))
                       && (!('location' in request.resource.data) || request.resource.data.location == null || (request.resource.data.location is string && request.resource.data.location.size() <= 100))
+                      && (!('accountKind' in request.resource.data) || request.resource.data.accountKind in ['personal', 'business'])
+                      && (!('category' in request.resource.data) || request.resource.data.category == null || (request.resource.data.category is string && request.resource.data.category.size() <= 100))
+                      && (!('website' in request.resource.data) || request.resource.data.website == null || (request.resource.data.website is string && request.resource.data.website.size() <= 300))
+                      && (!('publicContact' in request.resource.data) || request.resource.data.publicContact == null || (request.resource.data.publicContact is string && request.resource.data.publicContact.size() <= 200))
+                      && (!('importantNotice' in request.resource.data) || request.resource.data.importantNotice == null || (request.resource.data.importantNotice is string && request.resource.data.importantNotice.size() <= 400))
+                      && (!('links' in request.resource.data) || request.resource.data.links == null || (request.resource.data.links is list && request.resource.data.links.size() <= 12))
+                      && (!('businessAdmins' in request.resource.data) || request.resource.data.businessAdmins == null || (request.resource.data.businessAdmins is list && request.resource.data.businessAdmins.size() <= 20))
+                      && (!('businessAdminUids' in request.resource.data) || request.resource.data.businessAdminUids == null || (request.resource.data.businessAdminUids is list && request.resource.data.businessAdminUids.size() <= 20))
                       && (!('allowEmailSearch' in request.resource.data) || request.resource.data.allowEmailSearch == null || request.resource.data.allowEmailSearch is bool)
                       && (!('showLastSeen' in request.resource.data) || request.resource.data.showLastSeen == null || request.resource.data.showLastSeen is bool)
                       && (!('presencePrivacy' in request.resource.data) || request.resource.data.presencePrivacy in ['everyone', 'followers', 'nobody'])
                       && request.resource.data.keys().hasOnly([
                         'uid', 'name', 'displayName', 'username', 'email', 'bio', 'location',
-                        'roleLabel', 'avatarUrl', 'coverUrl', 'avatarStoragePath', 'coverStoragePath',
+                        'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                        'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                        'businessAdmins', 'businessAdminUids',
+                        'avatarUrl', 'coverUrl', 'avatarStoragePath', 'coverStoragePath',
                         'joinedAt', 'postsCount', 'followersCount', 'followingCount',
                         'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'searchName', 'searchUsername',
                         'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
@@ -250,7 +317,10 @@ service cloud.firestore {
                     && validSearchableEmailPolicy()
                     && request.resource.data.keys().hasOnly([
                       'uid', 'name', 'displayName', 'username', 'bio', 'location',
-                      'roleLabel', 'avatarUrl', 'coverUrl', 'joinedAt',
+                      'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                      'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                      'businessAdmins', 'businessAdminUids',
+                      'avatarUrl', 'coverUrl', 'joinedAt',
                       'postsCount', 'followersCount', 'followingCount',
                       'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'searchableEmail',
                       'searchName', 'searchUsername', 'searchTokens',
@@ -282,10 +352,17 @@ service cloud.firestore {
                       && (!('searchTokens' in request.resource.data) || (request.resource.data.searchTokens is list && request.resource.data.searchTokens.size() <= 80))
                       && (!('allowEmailSearch' in request.resource.data) || request.resource.data.allowEmailSearch is bool)
                       && (!('presencePrivacy' in request.resource.data) || request.resource.data.presencePrivacy in ['everyone', 'followers', 'nobody'])
+                      && (!('accountKind' in request.resource.data) || request.resource.data.accountKind in ['personal', 'business'])
+                      && (!('links' in request.resource.data) || request.resource.data.links == null || (request.resource.data.links is list && request.resource.data.links.size() <= 12))
+                      && (!('businessAdmins' in request.resource.data) || request.resource.data.businessAdmins == null || (request.resource.data.businessAdmins is list && request.resource.data.businessAdmins.size() <= 20))
+                      && (!('businessAdminUids' in request.resource.data) || request.resource.data.businessAdminUids == null || (request.resource.data.businessAdminUids is list && request.resource.data.businessAdminUids.size() <= 20))
                       && validSearchableEmailPolicy()
                       && request.resource.data.keys().hasOnly([
                         'uid', 'name', 'displayName', 'username', 'bio', 'location',
-                        'roleLabel', 'avatarUrl', 'coverUrl', 'joinedAt',
+                        'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                        'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                        'businessAdmins', 'businessAdminUids',
+                        'avatarUrl', 'coverUrl', 'joinedAt',
                         'postsCount', 'followersCount', 'followingCount',
                         'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'searchableEmail',
                         'searchName', 'searchUsername', 'searchTokens',
@@ -346,7 +423,7 @@ service cloud.firestore {
       function isValidPostCreate(data) {
         return isAuthenticated()
           && isValidId(postId)
-          && data.authorId == request.auth.uid
+          && (data.authorId == request.auth.uid || isBusinessProfileAdmin(data.authorId))
           && data.privacy in ['public', 'followers', 'private']
           && data.content is string
           && data.content.size() <= 10000
@@ -357,16 +434,20 @@ service cloud.firestore {
           && data.sharesCount == 0
           && (!('viewsCount' in data) || data.viewsCount == 0)
           && data.isFeatured == false
+          && (!('isPinned' in data) || data.isPinned is bool)
+          && (!('pinnedAtMs' in data) || data.pinnedAtMs == null || data.pinnedAtMs is number)
+          && (!('postedByUid' in data) || data.postedByUid == request.auth.uid)
           && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 100))
           && (!('authorUsername' in data) || (data.authorUsername is string && data.authorUsername.size() <= 60))
           && (!('createdAtMs' in data) || data.createdAtMs is number)
           && (!('updatedAtMs' in data) || data.updatedAtMs is number)
           && data.keys().hasOnly([
             'authorId', 'authorName', 'authorUsername', 'authorAvatar',
+            'postedByUid', 'postedByName',
             'communityId', 'communityName', 'privacy', 'content',
             'imageUrl', 'media', 'likesCount', 'commentsCount',
-            'sharesCount', 'viewsCount', 'isFeatured', 'createdAtMs', 'updatedAtMs',
-            'createdAt', 'updatedAt'
+            'sharesCount', 'viewsCount', 'isFeatured', 'isPinned', 'pinnedAtMs',
+            'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
           ]);
       }
 
@@ -375,16 +456,18 @@ service cloud.firestore {
       allow create: if isValidPostCreate(request.resource.data);
 
       allow update: if (
-                      // Author editing own post content/privacy/media (counters & ownership immutable)
+                      // Author or authorized business admin editing post content/privacy/media/pin (counters & ownership immutable)
                       isAuthenticated()
-                      && resource.data.authorId == request.auth.uid
+                      && (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId))
                       && request.resource.data.authorId == resource.data.authorId
                       && (!('createdAtMs' in resource.data) || request.resource.data.createdAtMs == resource.data.createdAtMs)
                       && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                        'content', 'privacy', 'media', 'imageUrl', 'updatedAtMs', 'updatedAt'
+                        'content', 'privacy', 'media', 'imageUrl', 'isFeatured', 'isPinned', 'pinnedAtMs', 'updatedAtMs', 'updatedAt'
                       ])
                       && (!('privacy' in request.resource.data) || request.resource.data.privacy in ['public', 'followers', 'private'])
                       && (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 10000))
+                      && (!('isPinned' in request.resource.data) || request.resource.data.isPinned is bool)
+                      && (!('isFeatured' in request.resource.data) || request.resource.data.isFeatured is bool)
                     )
                     || (
                       // Like counter step: +1 requires existing user like doc; -1 requires deleted user like doc
@@ -430,7 +513,7 @@ service cloud.firestore {
                       && exists(/databases/$(database)/documents/posts/$(postId)/views/$(request.auth.uid))
                     );
 
-      allow delete: if isAuthenticated() && resource.data.authorId == request.auth.uid;
+      allow delete: if isAuthenticated() && (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId));
 
       // Post likes subcollection (strictly tied to authenticated voter UID)
       match /likes/{userId} {
@@ -471,6 +554,92 @@ service cloud.firestore {
       }
     }
 
+    // Personal & Business Journals (`journals/{journalId}`) with strict backend/rules visibility verification
+    match /journals/{journalId} {
+      allow read: if canReadJournalData(resource.data);
+
+      allow create: if isAuthenticated()
+                    && isValidId(journalId)
+                    && request.resource.data.journal_id == journalId
+                    && (request.resource.data.author_id == request.auth.uid || isBusinessProfileAdmin(request.resource.data.author_id))
+                    && request.resource.data.visibility in ['public', 'followers', 'friends', 'private', 'custom']
+                    && request.resource.data.status == 'active'
+                    && request.resource.data.content is string
+                    && request.resource.data.content.size() <= 10000
+                    && (!('media_assets' in request.resource.data) || (request.resource.data.media_assets is list && request.resource.data.media_assets.size() <= 10))
+                    && (request.resource.data.content.size() > 0 || ('media_assets' in request.resource.data && request.resource.data.media_assets is list && request.resource.data.media_assets.size() > 0))
+                    && (!('allowed_viewer_ids' in request.resource.data) || (request.resource.data.allowed_viewer_ids is list && request.resource.data.allowed_viewer_ids.size() <= 200))
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.updatedAtMs is number
+                    && request.resource.data.keys().hasOnly([
+                      'journal_id', 'author_id', 'authorName', 'authorUsername', 'authorAvatar',
+                      'postedByUid', 'postedByName', 'content', 'media_assets', 'visibility',
+                      'allowed_viewer_ids', 'created_at', 'updated_at', 'expires_at',
+                      'createdAtMs', 'updatedAtMs', 'expiresAtMs', 'status', 'is_featured', 'notify_audience'
+                    ]);
+
+      allow update: if isAuthenticated()
+                    && (resource.data.author_id == request.auth.uid || isBusinessProfileAdmin(resource.data.author_id))
+                    && request.resource.data.journal_id == resource.data.journal_id
+                    && request.resource.data.author_id == resource.data.author_id
+                    && request.resource.data.createdAtMs == resource.data.createdAtMs
+                    && request.resource.data.visibility in ['public', 'followers', 'friends', 'private', 'custom']
+                    && request.resource.data.status in ['active', 'archived', 'deleted']
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                      'content', 'media_assets', 'visibility', 'allowed_viewer_ids',
+                      'updated_at', 'updatedAtMs', 'expires_at', 'expiresAtMs', 'status', 'is_featured'
+                    ]);
+
+      allow delete: if isAuthenticated()
+                    && (resource.data.author_id == request.auth.uid || isBusinessProfileAdmin(resource.data.author_id));
+    }
+
+    // Profile & Business Events (`events/{eventId}`) with RSVP participation
+    match /events/{eventId} {
+      allow read: if canReadEventData(resource.data);
+
+      allow create: if isAuthenticated()
+                    && isValidId(eventId)
+                    && (request.resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(request.resource.data.authorId))
+                    && request.resource.data.title is string
+                    && request.resource.data.title.size() > 0
+                    && request.resource.data.title.size() <= 160
+                    && request.resource.data.visibility in ['public', 'followers']
+                    && request.resource.data.status == 'active'
+                    && request.resource.data.startAtMs is number
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.updatedAtMs is number
+                    && request.resource.data.keys().hasOnly([
+                      'authorId', 'authorName', 'authorUsername', 'authorAvatar',
+                      'title', 'description', 'startAtMs', 'endAtMs', 'location',
+                      'onlineUrl', 'coverUrl', 'visibility', 'attendeeIds',
+                      'interestedIds', 'isFeatured', 'status', 'createdAtMs', 'updatedAtMs'
+                    ]);
+
+      allow update: if isAuthenticated()
+                    && (
+                      (
+                        (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId))
+                        && request.resource.data.authorId == resource.data.authorId
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'title', 'description', 'startAtMs', 'endAtMs', 'location',
+                          'onlineUrl', 'coverUrl', 'visibility', 'isFeatured', 'status', 'updatedAtMs'
+                        ])
+                      )
+                      || (
+                        canReadEventData(resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'attendeeIds', 'interestedIds', 'updatedAtMs'
+                        ])
+                        && request.resource.data.attendeeIds is list
+                        && request.resource.data.interestedIds is list
+                      )
+                    );
+
+      allow delete: if isAuthenticated()
+                    && (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId));
+    }
+
     // Real-time social notifications (actor cannot be spoofed; recipient-only read/mark-read/delete)
     match /notifications/{notifId} {
       allow read: if isAuthenticated() && resource.data.recipientId == request.auth.uid;
@@ -480,7 +649,7 @@ service cloud.firestore {
                     && request.resource.data.recipientId is string
                     && request.resource.data.recipientId.size() > 0
                     && request.resource.data.recipientId != request.auth.uid
-                    && request.resource.data.type in ['like', 'comment', 'reply', 'follow', 'message', 'call']
+                    && request.resource.data.type in ['like', 'comment', 'reply', 'follow', 'message', 'call', 'community', 'journal']
                     && request.resource.data.isRead == false
                     && request.resource.data.targetRoute in ['feed', 'profile', 'chat', 'notifications', 'community']
                     && request.resource.data.actorName is string
@@ -496,7 +665,7 @@ service cloud.firestore {
                     && request.resource.data.createdAtMs is number
                     && request.resource.data.keys().hasOnly([
                       'recipientId', 'actorId', 'actorName', 'actorAvatar', 'type',
-                      'postId', 'titleVi', 'titleEn', 'bodyVi', 'bodyEn',
+                      'postId', 'journalId', 'titleVi', 'titleEn', 'bodyVi', 'bodyEn',
                       'isRead', 'targetRoute', 'createdAtMs', 'createdAt'
                     ]);
 

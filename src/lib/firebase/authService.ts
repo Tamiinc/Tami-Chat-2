@@ -26,7 +26,15 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth, db, OperationType, handleFirestoreError } from './config';
-import type { LanguageCode, PresencePrivacy, UserProfile } from '@/src/types/tami';
+import type {
+  BusinessAdminMember,
+  BusinessAdminRole,
+  LanguageCode,
+  PresencePrivacy,
+  ProfileLinkItem,
+  ProfileLinkKind,
+  UserProfile,
+} from '@/src/types/tami';
 
 const USERS_COLLECTION = 'users';
 const PUBLIC_PROFILES_COLLECTION = 'public_profiles';
@@ -40,6 +48,18 @@ const ALLOWED_USER_DOC_KEYS = new Set([
   'bio',
   'location',
   'roleLabel',
+  'accountKind',
+  'category',
+  'website',
+  'publicContact',
+  'links',
+  'pinnedPostId',
+  'featuredJournalId',
+  'featuredEventId',
+  'featuredLink',
+  'importantNotice',
+  'businessAdmins',
+  'businessAdminUids',
   'avatarUrl',
   'coverUrl',
   'avatarStoragePath',
@@ -63,6 +83,82 @@ const ALLOWED_USER_DOC_KEYS = new Set([
   'createdAt',
   'updatedAt',
 ]);
+
+export function sanitizeProfileHttpUrl(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return undefined;
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withProto);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function sanitizeProfileLinks(raw: unknown): ProfileLinkItem[] {
+  if (!Array.isArray(raw)) return [];
+  const validKinds = new Set<ProfileLinkKind>(['website', 'social', 'business', 'other']);
+  const out: ProfileLinkItem[] = [];
+  for (let i = 0; i < raw.length && out.length < 8; i++) {
+    const item = raw[i] as Partial<ProfileLinkItem> | null;
+    if (!item || typeof item !== 'object') continue;
+    const cleanUrl = sanitizeProfileHttpUrl(item.url);
+    if (!cleanUrl) continue;
+    const label = String(item.label || cleanUrl.replace(/^https?:\/\//i, '').split('/')[0])
+      .trim()
+      .slice(0, 60);
+    const kind: ProfileLinkKind =
+      item.kind && validKinds.has(item.kind) ? item.kind : 'website';
+    out.push({
+      id: typeof item.id === 'string' && item.id ? item.id.slice(0, 60) : `lnk_${i}_${Date.now()}`,
+      label,
+      url: cleanUrl,
+      kind,
+    });
+  }
+  return out;
+}
+
+export function sanitizeProfileLinkItem(raw: unknown): ProfileLinkItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const arr = sanitizeProfileLinks([raw]);
+  return arr[0] || null;
+}
+
+export function sanitizeBusinessAdmins(raw: unknown): {
+  admins: BusinessAdminMember[];
+  adminUids: string[];
+} {
+  if (!Array.isArray(raw)) return { admins: [], adminUids: [] };
+  const validRoles = new Set<BusinessAdminRole>(['owner', 'admin', 'editor']);
+  const seen = new Set<string>();
+  const admins: BusinessAdminMember[] = [];
+  for (const item of raw) {
+    const row = item as Partial<BusinessAdminMember> | null;
+    const uid = typeof row?.uid === 'string' ? row.uid.trim() : '';
+    if (!uid || uid.length > 128 || seen.has(uid)) continue;
+    seen.add(uid);
+    const role: BusinessAdminRole =
+      row?.role && validRoles.has(row.role) ? row.role : 'editor';
+    admins.push({
+      uid,
+      role,
+      ...(typeof row?.name === 'string' && row.name ? { name: row.name.slice(0, 100) } : {}),
+      ...(typeof row?.username === 'string' && row.username
+        ? { username: row.username.slice(0, 60) }
+        : {}),
+      ...(typeof row?.avatarUrl === 'string' && row.avatarUrl ? { avatarUrl: row.avatarUrl } : {}),
+      addedAtMs: typeof row?.addedAtMs === 'number' ? row.addedAtMs : Date.now(),
+      addedBy: typeof row?.addedBy === 'string' ? row.addedBy : uid,
+    });
+    if (admins.length >= 25) break;
+  }
+  return { admins, adminUids: admins.map((a) => a.uid) };
+}
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -229,14 +325,37 @@ export async function syncPublicProfileDoc(profile: UserProfile): Promise<void> 
     }
   }
 
+  const cleanWebsite = sanitizeProfileHttpUrl(profile.website) || null;
+  const cleanLinks = sanitizeProfileLinks(profile.links);
+  const cleanFeaturedLink = sanitizeProfileLinkItem(profile.featuredLink);
+  const { admins, adminUids } = sanitizeBusinessAdmins(profile.businessAdmins);
+  const resolvedAccountKind =
+    profile.accountKind === 'business' ||
+    preservedVerification.verificationType === 'business' ||
+    profile.verificationType === 'business'
+      ? 'business'
+      : 'personal';
+
   await setDoc(pubRef, {
     uid: profile.id,
     name: displayName,
     displayName,
     username: cleanUsername,
     bio: (profile.bio || '').slice(0, 500),
-    location: profile.location || 'Việt Nam',
+    location: profile.location || '',
     roleLabel: profile.roleLabel || 'Thành viên',
+    accountKind: resolvedAccountKind,
+    category: (profile.category || '').slice(0, 100),
+    website: cleanWebsite,
+    publicContact: (profile.publicContact || '').slice(0, 120),
+    links: cleanLinks,
+    pinnedPostId: profile.pinnedPostId || null,
+    featuredJournalId: profile.featuredJournalId || null,
+    featuredEventId: profile.featuredEventId || null,
+    featuredLink: cleanFeaturedLink,
+    importantNotice: (profile.importantNotice || '').slice(0, 320),
+    businessAdmins: admins,
+    businessAdminUids: adminUids,
     avatarUrl: profile.avatarUrl || null,
     coverUrl: profile.coverUrl || null,
     joinedAt: profile.joinedAt || '',
@@ -375,6 +494,7 @@ export async function signOutUser(): Promise<void> {
 function mapDocToProfile(uid: string, data: any, includePrivateEmail: boolean): UserProfile {
   const displayName = clampName(data.displayName || data.name || 'Thành viên Tami Chat');
   const allowEmailSearch = Boolean(data.allowEmailSearch);
+  const { admins, adminUids } = sanitizeBusinessAdmins(data.businessAdmins);
   return {
     id: uid,
     name: displayName,
@@ -382,8 +502,23 @@ function mapDocToProfile(uid: string, data: any, includePrivateEmail: boolean): 
     username: normalizeUsername(data.username || '', uid.slice(0, 8)),
     email: includePrivateEmail ? data.email || '' : allowEmailSearch ? data.searchableEmail || '' : '',
     bio: data.bio || '',
-    location: data.location || 'Việt Nam',
+    location: typeof data.location === 'string' ? data.location : '',
     roleLabel: data.roleLabel || 'Thành viên',
+    accountKind:
+      data.accountKind === 'business' || data.verificationType === 'business'
+        ? 'business'
+        : 'personal',
+    category: typeof data.category === 'string' ? data.category : '',
+    website: sanitizeProfileHttpUrl(data.website),
+    publicContact: typeof data.publicContact === 'string' ? data.publicContact : '',
+    links: sanitizeProfileLinks(data.links),
+    pinnedPostId: typeof data.pinnedPostId === 'string' ? data.pinnedPostId : null,
+    featuredJournalId: typeof data.featuredJournalId === 'string' ? data.featuredJournalId : null,
+    featuredEventId: typeof data.featuredEventId === 'string' ? data.featuredEventId : null,
+    featuredLink: sanitizeProfileLinkItem(data.featuredLink),
+    importantNotice: typeof data.importantNotice === 'string' ? data.importantNotice : '',
+    businessAdmins: admins,
+    businessAdminUids: adminUids,
     avatarUrl: data.avatarUrl || data.photoURL || undefined,
     coverUrl: data.coverUrl || undefined,
     avatarStoragePath: typeof data.avatarStoragePath === 'string' ? data.avatarStoragePath : undefined,
@@ -752,6 +887,10 @@ async function performUpsertUserProfile(
           ? mergedCustom.location.slice(0, 100)
           : data.location || 'Việt Nam';
 
+      const { admins, adminUids } = sanitizeBusinessAdmins(
+        mergedCustom?.businessAdmins !== undefined ? mergedCustom.businessAdmins : data.businessAdmins
+      );
+
       const updatedProfile: UserProfile = {
         id: user.uid,
         name: displayName,
@@ -760,7 +899,42 @@ async function performUpsertUserProfile(
         email: resolvedEmail,
         bio: resolvedBio,
         location: resolvedLocation,
-        roleLabel: data.roleLabel || 'Thành viên',
+        roleLabel: mergedCustom?.roleLabel ?? (data.roleLabel || 'Thành viên'),
+        accountKind:
+          mergedCustom?.accountKind ??
+          (data.accountKind === 'business' || data.verificationType === 'business'
+            ? 'business'
+            : 'personal'),
+        category: mergedCustom?.category ?? (typeof data.category === 'string' ? data.category : ''),
+        website: sanitizeProfileHttpUrl(
+          mergedCustom?.website !== undefined ? mergedCustom.website : data.website
+        ),
+        publicContact:
+          mergedCustom?.publicContact ??
+          (typeof data.publicContact === 'string' ? data.publicContact : ''),
+        links: sanitizeProfileLinks(
+          mergedCustom?.links !== undefined ? mergedCustom.links : data.links
+        ),
+        pinnedPostId:
+          mergedCustom?.pinnedPostId !== undefined
+            ? mergedCustom.pinnedPostId
+            : data.pinnedPostId || null,
+        featuredJournalId:
+          mergedCustom?.featuredJournalId !== undefined
+            ? mergedCustom.featuredJournalId
+            : data.featuredJournalId || null,
+        featuredEventId:
+          mergedCustom?.featuredEventId !== undefined
+            ? mergedCustom.featuredEventId
+            : data.featuredEventId || null,
+        featuredLink: sanitizeProfileLinkItem(
+          mergedCustom?.featuredLink !== undefined ? mergedCustom.featuredLink : data.featuredLink
+        ),
+        importantNotice:
+          mergedCustom?.importantNotice ??
+          (typeof data.importantNotice === 'string' ? data.importantNotice : ''),
+        businessAdmins: admins,
+        businessAdminUids: adminUids,
         avatarUrl: resolvedAvatar,
         coverUrl:
           mergedCustom?.coverUrl !== undefined
@@ -938,25 +1112,37 @@ export async function upsertUserProfile(
   return task;
 }
 
-export async function updateUserProfile(
-  uid: string,
-  patch: Partial<
-    Pick<
-      UserProfile,
-      | 'name'
-      | 'username'
-      | 'bio'
-      | 'location'
-      | 'showLastSeen'
-      | 'presencePrivacy'
-      | 'allowEmailSearch'
-      | 'avatarUrl'
-      | 'coverUrl'
-      | 'avatarStoragePath'
-      | 'coverStoragePath'
-    >
+export type MutableProfilePatch = Partial<
+  Pick<
+    UserProfile,
+    | 'name'
+    | 'username'
+    | 'bio'
+    | 'location'
+    | 'roleLabel'
+    | 'accountKind'
+    | 'category'
+    | 'website'
+    | 'publicContact'
+    | 'links'
+    | 'pinnedPostId'
+    | 'featuredJournalId'
+    | 'featuredEventId'
+    | 'featuredLink'
+    | 'importantNotice'
+    | 'businessAdmins'
+    | 'businessAdminUids'
+    | 'showLastSeen'
+    | 'presencePrivacy'
+    | 'allowEmailSearch'
+    | 'avatarUrl'
+    | 'coverUrl'
+    | 'avatarStoragePath'
+    | 'coverStoragePath'
   >
-): Promise<void> {
+>;
+
+export async function updateUserProfile(uid: string, patch: MutableProfilePatch): Promise<void> {
   if (typeof auth.authStateReady === 'function') {
     await auth.authStateReady();
   }
@@ -996,6 +1182,44 @@ export async function updateUserProfile(
     }
     if (patch.location !== undefined) {
       cleanPatch.location = patch.location.slice(0, 100);
+    }
+    if (patch.roleLabel !== undefined) {
+      cleanPatch.roleLabel = patch.roleLabel.slice(0, 80);
+    }
+    if (patch.accountKind !== undefined) {
+      cleanPatch.accountKind = patch.accountKind === 'business' ? 'business' : 'personal';
+    }
+    if (patch.category !== undefined) {
+      cleanPatch.category = patch.category.slice(0, 100);
+    }
+    if (patch.website !== undefined) {
+      cleanPatch.website = sanitizeProfileHttpUrl(patch.website) || null;
+    }
+    if (patch.publicContact !== undefined) {
+      cleanPatch.publicContact = patch.publicContact.slice(0, 120);
+    }
+    if (patch.links !== undefined) {
+      cleanPatch.links = sanitizeProfileLinks(patch.links);
+    }
+    if (patch.pinnedPostId !== undefined) {
+      cleanPatch.pinnedPostId = patch.pinnedPostId || null;
+    }
+    if (patch.featuredJournalId !== undefined) {
+      cleanPatch.featuredJournalId = patch.featuredJournalId || null;
+    }
+    if (patch.featuredEventId !== undefined) {
+      cleanPatch.featuredEventId = patch.featuredEventId || null;
+    }
+    if (patch.featuredLink !== undefined) {
+      cleanPatch.featuredLink = sanitizeProfileLinkItem(patch.featuredLink);
+    }
+    if (patch.importantNotice !== undefined) {
+      cleanPatch.importantNotice = patch.importantNotice.slice(0, 320);
+    }
+    if (patch.businessAdmins !== undefined) {
+      const { admins, adminUids } = sanitizeBusinessAdmins(patch.businessAdmins);
+      cleanPatch.businessAdmins = admins;
+      cleanPatch.businessAdminUids = adminUids;
     }
     if (patch.presencePrivacy !== undefined) {
       cleanPatch.presencePrivacy = patch.presencePrivacy;

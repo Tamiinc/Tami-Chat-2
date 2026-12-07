@@ -15,6 +15,7 @@ import {
   getUserProfile,
   upsertUserProfile,
   updateUserProfile as updateFirebaseUserProfile,
+  type MutableProfilePatch,
 } from '@/src/lib/firebase/authService';
 import {
   subscribeUserConversations,
@@ -80,6 +81,7 @@ import {
   createFirestorePost,
   updateFirestorePost,
   deleteFirestorePost,
+  setFirestorePostPinState,
   toggleFirestorePostLike,
   toggleFirestoreBookmark,
   addFirestorePostComment,
@@ -141,6 +143,16 @@ function parseHashRoute(): RouteId {
   return VALID_ROUTES.includes(raw) ? raw : 'chat';
 }
 
+function parseHashProfileUid(): string | null {
+  if (typeof window === 'undefined') return null;
+  const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+  const [pathPart, queryPart] = rawHash.split('?');
+  if ((pathPart || '').toLowerCase() !== 'profile' || !queryPart) return null;
+  const params = new URLSearchParams(queryPart);
+  const uid = params.get('uid')?.trim() || '';
+  return uid || null;
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => {
@@ -182,24 +194,7 @@ interface AppStateContextValue {
   logoutSession: () => void;
   verifiedUsersMap: Record<string, UserVerificationSummary>;
   refreshCurrentUserProfile: () => Promise<UserProfile | null>;
-  updateProfile: (
-    patch: Partial<
-      Pick<
-        UserProfile,
-        | 'name'
-        | 'username'
-        | 'bio'
-        | 'location'
-        | 'showLastSeen'
-        | 'presencePrivacy'
-        | 'allowEmailSearch'
-        | 'avatarUrl'
-        | 'coverUrl'
-        | 'avatarStoragePath'
-        | 'coverStoragePath'
-      >
-    >
-  ) => Promise<void>;
+  updateProfile: (patch: MutableProfilePatch) => Promise<void>;
   blockedUserIds: string[];
   blockedByUserIds: string[];
   isUserBlocked: (uid: string | undefined | null) => boolean;
@@ -217,12 +212,14 @@ interface AppStateContextValue {
     content: string,
     communityId?: string,
     privacy?: PostPrivacy,
-    media?: PostMediaItem[]
+    media?: PostMediaItem[],
+    targetAuthorId?: string
   ) => Promise<void>;
   editPost: (
     postId: string,
-    patch: { content: string; privacy: PostPrivacy; media?: PostMediaItem[] }
+    patch: { content: string; privacy: PostPrivacy; media?: PostMediaItem[]; isPinned?: boolean; isFeatured?: boolean }
   ) => Promise<void>;
+  togglePinPost: (post: PostItem) => Promise<void>;
   removePost: (postId: string) => Promise<void>;
   toggleLikePost: (postId: string) => Promise<void>;
   toggleSavePost: (postId: string) => Promise<void>;
@@ -318,7 +315,7 @@ const AppStateContext = createContext<AppStateContextValue | null>(null);
 export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const { dict } = useLanguage();
   const [route, setRoute] = useState<RouteId>(() => parseHashRoute());
-  const [viewedProfileId, setViewedProfileId] = useState<string | null>(null);
+  const [viewedProfileId, setViewedProfileId] = useState<string | null>(() => parseHashProfileUid());
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<UserProfile>(defaultProfile);
@@ -1219,11 +1216,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const onHashChange = () => {
-      setRoute(parseHashRoute());
+      const nextRoute = parseHashRoute();
+      setRoute(nextRoute);
+      if (nextRoute === 'profile') {
+        const uid = parseHashProfileUid();
+        setViewedProfileId(uid && uid !== currentUser.id ? uid : null);
+      }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [currentUser.id]);
 
   const navigate = (next: RouteId) => {
     if (next === 'profile') {
@@ -1242,10 +1244,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       pushToast('Hồ sơ này thuộc tài khoản mẫu chưa liên kết Firebase.', 'info');
       return;
     }
-    setViewedProfileId(uid === currentUser.id ? null : uid);
+    const isSelf = uid === currentUser.id;
+    setViewedProfileId(isSelf ? null : uid);
     setRoute('profile');
-    if (window.location.hash !== '#/profile') {
-      window.location.hash = '#/profile';
+    const targetHash = isSelf ? '#/profile' : `#/profile?uid=${encodeURIComponent(uid)}`;
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1375,25 +1379,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     navigate('chat');
   };
 
-  const updateProfile = async (
-    patch: Partial<
-      Pick<
-        UserProfile,
-        | 'name'
-        | 'username'
-        | 'bio'
-        | 'location'
-        | 'showLastSeen'
-        | 'presencePrivacy'
-        | 'allowEmailSearch'
-        | 'avatarUrl'
-        | 'coverUrl'
-        | 'avatarStoragePath'
-        | 'coverStoragePath'
-      >
-    >
-  ) => {
-    const normalizedPatch = { ...patch };
+  const updateProfile = async (patch: MutableProfilePatch) => {
+    const normalizedPatch: MutableProfilePatch = { ...patch };
     if (normalizedPatch.presencePrivacy !== undefined) {
       normalizedPatch.showLastSeen = normalizedPatch.presencePrivacy !== 'nobody';
     } else if (normalizedPatch.showLastSeen !== undefined) {
@@ -1448,7 +1435,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     content: string,
     communityId?: string,
     privacy: PostPrivacy = 'public',
-    media: PostMediaItem[] = []
+    media: PostMediaItem[] = [],
+    targetAuthorId?: string
   ) => {
     await auth.authStateReady();
     const firebaseUser = auth.currentUser;
@@ -1469,6 +1457,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         media,
         communityId: selectedCommunity?.id,
         communityName: selectedCommunity?.name,
+        targetAuthorId,
       });
       pushToast(dict.home.postCreatedToast, 'success');
     } catch (err: any) {
@@ -1482,7 +1471,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       pushToast(
         isPerm
           ? 'Không có quyền đăng bài trên Firestore (Missing or insufficient permissions). Hãy xuất bản Firestore Rules mới nhất trên Firebase Console.'
-          : 'Không thể đăng bài lên Firestore. Vui lòng thử lại.',
+          : rawMsg || 'Không thể đăng bài lên Firestore. Vui lòng thử lại.',
         'error'
       );
       throw err;
@@ -1491,7 +1480,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const editPost = async (
     postId: string,
-    patch: { content: string; privacy: PostPrivacy; media?: PostMediaItem[] }
+    patch: {
+      content: string;
+      privacy: PostPrivacy;
+      media?: PostMediaItem[];
+      isPinned?: boolean;
+      isFeatured?: boolean;
+    }
   ) => {
     if (!isAuthenticated) {
       throw new Error('AUTH_REQUIRED');
@@ -1523,6 +1518,32 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     } catch (err: any) {
       pushToast('Không thể cập nhật bài viết. Kiểm tra quyền hoặc nội dung.', 'error');
       throw err;
+    }
+  };
+
+  const togglePinPost = async (post: PostItem) => {
+    if (!isAuthenticated || !auth.currentUser) return;
+    const nextPinned = !Boolean(post.isPinned);
+    const nowMs = Date.now();
+    try {
+      await setFirestorePostPinState(post.id, nextPinned);
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === post.id
+            ? { ...p, isPinned: nextPinned, pinnedAtMs: nextPinned ? nowMs : null }
+            : p
+        )
+      );
+      if (post.authorId === currentUser.id) {
+        const nextPinnedId = nextPinned ? post.id : null;
+        setCurrentUser((prev) => ({ ...prev, pinnedPostId: nextPinnedId }));
+        void updateFirebaseUserProfile(auth.currentUser.uid, { pinnedPostId: nextPinnedId }).catch(
+          () => {}
+        );
+      }
+      pushToast(nextPinned ? 'Đã ghim bài viết lên hồ sơ.' : 'Đã bỏ ghim bài viết.', 'success');
+    } catch (err: any) {
+      pushToast(err?.message || 'Không thể cập nhật trạng thái ghim bài viết.', 'error');
     }
   };
 
@@ -2551,6 +2572,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         refreshFeed,
         createPost,
         editPost,
+        togglePinPost,
         removePost,
         toggleLikePost,
         toggleSavePost,

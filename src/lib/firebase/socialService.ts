@@ -60,7 +60,8 @@ function sanitizePostMediaList(items: PostMediaItem[]): PostMediaItem[] {
     .map((item) => ({
       id: item.id,
       url: item.url,
-      type: item.type === 'video' ? 'video' : 'image',
+      type: item.type === 'video' ? 'video' : item.type === 'file' ? 'file' : 'image',
+      ...(item.mimeType ? { mimeType: item.mimeType.slice(0, 120) } : {}),
       ...(item.storagePath ? { storagePath: item.storagePath } : {}),
       ...(item.assetId ? { assetId: item.assetId } : {}),
       ...(item.publicId ? { publicId: item.publicId } : {}),
@@ -102,7 +103,8 @@ function mapPostDoc(
     ? data.media.map((m: any) => ({
         id: String(m?.id || 'media'),
         url: String(m?.url || ''),
-        type: m?.type === 'video' ? 'video' : 'image',
+        type: m?.type === 'video' ? 'video' : m?.type === 'file' ? 'file' : 'image',
+        ...(typeof m?.mimeType === 'string' ? { mimeType: m.mimeType } : {}),
         ...(typeof m?.storagePath === 'string' ? { storagePath: m.storagePath } : {}),
         ...(typeof m?.assetId === 'string' ? { assetId: m.assetId } : {}),
         ...(typeof m?.publicId === 'string' ? { publicId: m.publicId } : {}),
@@ -125,6 +127,8 @@ function mapPostDoc(
     authorName: typeof data.authorName === 'string' && data.authorName ? data.authorName : 'Thành viên Tami Chat',
     authorUsername: typeof data.authorUsername === 'string' && data.authorUsername ? data.authorUsername : 'member',
     authorAvatar: typeof data.authorAvatar === 'string' ? data.authorAvatar : undefined,
+    postedByUid: typeof data.postedByUid === 'string' ? data.postedByUid : undefined,
+    postedByName: typeof data.postedByName === 'string' ? data.postedByName : undefined,
     communityId: typeof data.communityId === 'string' ? data.communityId : undefined,
     communityName: typeof data.communityName === 'string' ? data.communityName : undefined,
     privacy: (data.privacy as PostPrivacy) || 'public',
@@ -142,6 +146,8 @@ function mapPostDoc(
     isSaved: savedSet.has(id),
     isFollowingAuthor: followingSet.has(data.authorId),
     isFeatured: Boolean(data.isFeatured) || (data.likesCount ?? 0) >= 3,
+    isPinned: Boolean(data.isPinned),
+    pinnedAtMs: typeof data.pinnedAtMs === 'number' ? data.pinnedAtMs : null,
     comments: [],
   };
 }
@@ -313,8 +319,9 @@ export async function createFirestorePost(params: {
   media?: PostMediaItem[];
   communityId?: string;
   communityName?: string;
+  targetAuthorId?: string;
 }): Promise<string> {
-  const { author, content, privacy, media = [], communityId, communityName } = params;
+  const { author, content, privacy, media = [], communityId, communityName, targetAuthorId } = params;
   const uid = await requireAuthUid();
   const cleanMedia = sanitizePostMediaList(media);
   const trimmedContent = content.trim().slice(0, 10000);
@@ -325,6 +332,31 @@ export async function createFirestorePost(params: {
 
   const normalizedPrivacy: PostPrivacy =
     privacy === 'followers' || privacy === 'private' ? privacy : 'public';
+
+  if (targetAuthorId && targetAuthorId !== uid && auth.currentUser) {
+    const idToken = await auth.currentUser.getIdToken();
+    const res = await fetch('/api/posts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        targetAuthorId,
+        content: trimmedContent,
+        privacy: normalizedPrivacy,
+        media: cleanMedia,
+        communityId: communityId || null,
+        communityName: communityName || null,
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+    if (!res.ok || !json.id) {
+      throw new Error(json.message || `Không thể đăng bài lên trang doanh nghiệp (HTTP ${res.status}).`);
+    }
+    return json.id;
+  }
+
   const authorName = (
     author.name ||
     auth.currentUser?.displayName ||
@@ -362,6 +394,8 @@ export async function createFirestorePost(params: {
       sharesCount: 0,
       viewsCount: 0,
       isFeatured: false,
+      isPinned: false,
+      pinnedAtMs: null,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
       createdAt: serverTimestamp(),
@@ -375,17 +409,31 @@ export async function createFirestorePost(params: {
 
 export async function updateFirestorePost(
   postId: string,
-  patch: { content: string; privacy: PostPrivacy; media?: PostMediaItem[] }
+  patch: {
+    content: string;
+    privacy: PostPrivacy;
+    media?: PostMediaItem[];
+    isPinned?: boolean;
+    isFeatured?: boolean;
+  }
 ): Promise<void> {
   const uid = await requireAuthUid();
   if (!uid) throw new Error('AUTH_REQUIRED');
   const trimmedContent = patch.content.trim().slice(0, 10000);
+  const nowMs = Date.now();
   const updatePayload: Record<string, any> = {
     content: trimmedContent,
     privacy: patch.privacy,
-    updatedAtMs: Date.now(),
+    updatedAtMs: nowMs,
     updatedAt: serverTimestamp(),
   };
+  if (patch.isPinned !== undefined) {
+    updatePayload.isPinned = patch.isPinned;
+    updatePayload.pinnedAtMs = patch.isPinned ? nowMs : null;
+  }
+  if (patch.isFeatured !== undefined) {
+    updatePayload.isFeatured = patch.isFeatured;
+  }
   if (patch.media !== undefined) {
     const cleanMedia = sanitizePostMediaList(patch.media);
     if (!trimmedContent && cleanMedia.length === 0) {
@@ -401,6 +449,40 @@ export async function updateFirestorePost(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `${POSTS_COLLECTION}/${postId}`);
   }
+}
+
+export async function setFirestorePostPinState(
+  postId: string,
+  isPinned: boolean
+): Promise<void> {
+  const uid = await requireAuthUid();
+  if (!uid) throw new Error('AUTH_REQUIRED');
+  const nowMs = Date.now();
+  if (auth.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch('/api/posts', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          postId,
+          isPinned,
+        }),
+      });
+      if (res.ok) return;
+    } catch {
+      // Fallback to direct Firestore update below
+    }
+  }
+  await updateDoc(doc(db, POSTS_COLLECTION, postId), {
+    isPinned,
+    pinnedAtMs: isPinned ? nowMs : null,
+    updatedAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function deleteFirestorePost(postId: string): Promise<void> {

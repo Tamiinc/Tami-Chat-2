@@ -137,10 +137,20 @@ function validateMediaRule(params: {
     }
   } else if (targetType === 'post') {
     if (!IMAGE_MIMES.has(mime) && !VIDEO_MIMES.has(mime)) {
-      return {
-        ok: false,
-        message: 'Tệp bài viết chỉ hỗ trợ ảnh (PNG/JPEG/WebP/GIF) hoặc video (MP4/WebM/MOV).',
-      };
+      const docCheck = validateChatFileDescriptor({
+        name,
+        mimeType: mime,
+        size,
+        storagePath,
+      });
+      if (!docCheck.ok) {
+        return {
+          ok: false,
+          message:
+            'Tệp đính kèm bài viết chỉ hỗ trợ ảnh, video hoặc tài liệu an toàn (PDF, Word, Excel, PowerPoint, TXT, ZIP...).',
+        };
+      }
+      return { ok: true, normalizedMime: docCheck.normalizedMime };
     }
     if (size > ONE_GB) {
       return { ok: false, message: 'Tệp đính kèm bài viết vượt quá giới hạn 1 GB.' };

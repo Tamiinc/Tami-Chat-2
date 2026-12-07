@@ -115,15 +115,12 @@ service firebase.storage {
       allow delete: if isOwner(userId);
     }
 
-    // Social News feed post images & videos (up to 1 GB, excluding SVG)
+    // Social News feed post & journal images, videos & safe documents (up to 1 GB, excluding SVG/executables)
     match /post_media/{userId}/{allPaths=**} {
       allow read: if isAuthenticated();
       allow create, update: if isOwner(userId)
                             && isUnder1GB()
-                            && request.resource.contentType != null
-                            && !request.resource.contentType.matches('.*svg.*')
-                            && (request.resource.contentType.matches('image/.*')
-                                || request.resource.contentType.matches('video/.*'));
+                            && isSafeChatUploadContentType();
       allow delete: if isOwner(userId);
     }
 
