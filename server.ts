@@ -25,7 +25,7 @@ async function startServer() {
   app.use(express.json({ limit: '35mb' }));
 
   // LiveKit Token generation endpoint (shares exact verification & issuance logic with Vercel Function)
-  app.all('/api/livekit-token', async (req, res) => {
+  app.all(['/api/livekit-token', '/api/calls/token'], async (req, res) => {
     const result = await handleLiveKitTokenRequest({
       httpMethod: req.method.toUpperCase(),
       headers: req.headers as Record<string, string | string[] | undefined>,
@@ -41,7 +41,7 @@ async function startServer() {
   });
 
   // Authoritative callee availability verification endpoint for smart waiting chime vs ringing routing
-  app.all('/api/call-availability', async (req, res) => {
+  app.all(['/api/call-availability', '/api/calls/availability'], async (req, res) => {
     const result = await handleCallAvailabilityRequest({
       httpMethod: req.method.toUpperCase(),
       headers: req.headers as Record<string, string | string[] | undefined>,
@@ -49,6 +49,36 @@ async function startServer() {
       bodyObj: req.method === 'POST' ? req.body : undefined,
     });
 
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) {
+        res.setHeader(k, v);
+      }
+    }
+    return res.status(result.statusCode).send(result.body);
+  });
+
+  // Unified calls endpoint supporting query action
+  app.all('/api/calls', async (req, res) => {
+    const action = req.query.action || req.query.target;
+    if (action === 'availability') {
+      const result = await handleCallAvailabilityRequest({
+        httpMethod: req.method.toUpperCase(),
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        body: req.method === 'POST' ? JSON.stringify(req.body ?? {}) : null,
+        bodyObj: req.method === 'POST' ? req.body : undefined,
+      });
+      if (result.headers) {
+        for (const [k, v] of Object.entries(result.headers)) {
+          res.setHeader(k, v);
+        }
+      }
+      return res.status(result.statusCode).send(result.body);
+    }
+    const result = await handleLiveKitTokenRequest({
+      httpMethod: req.method.toUpperCase(),
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      body: req.method === 'POST' ? JSON.stringify(req.body ?? {}) : null,
+    });
     if (result.headers) {
       for (const [k, v] of Object.entries(result.headers)) {
         res.setHeader(k, v);
@@ -229,7 +259,7 @@ async function startServer() {
   });
 
   // Backend disappearing message & attachment cleanup endpoint (HTTP trigger)
-  app.all('/api/cleanup-expired', async (req, res) => {
+  app.all(['/api/cleanup-expired', '/api/cleanup'], async (req, res) => {
     const result = await handleCleanupExpiredRequest(
       {
         httpMethod: req.method.toUpperCase(),

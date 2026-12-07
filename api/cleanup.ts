@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { handleCleanupExpiredRequest } from '../../lib/server/cleanupExpiredMessages.js';
+import { handleCleanupExpiredRequest } from '../lib/server/cleanupExpiredMessages.js';
 
 function normalizeBody(body: unknown): string | null {
   if (body == null) return null;
@@ -16,6 +16,11 @@ function resolveTriggerSource(req: VercelRequest): 'vercel_cron' | 'http_trigger
   return 'vercel_cron';
 }
 
+/**
+ * Unified Disappearing Messages & Attachments Cleanup Serverless Function:
+ * - Handled by Vercel Cron via /api/cleanup or /api/cron/cleanup-expired
+ * - Triggered on demand via /api/cleanup-expired
+ */
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const source = resolveTriggerSource(req);
   const result = await handleCleanupExpiredRequest(

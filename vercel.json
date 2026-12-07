@@ -13,8 +13,44 @@
       "destination": "/api/chat"
     },
     {
+      "source": "/api/livekit-token",
+      "destination": "/api/calls?action=token"
+    },
+    {
+      "source": "/api/call-availability",
+      "destination": "/api/calls?action=availability"
+    },
+    {
+      "source": "/api/calls/token",
+      "destination": "/api/calls?action=token"
+    },
+    {
+      "source": "/api/calls/availability",
+      "destination": "/api/calls?action=availability"
+    },
+    {
+      "source": "/api/version",
+      "destination": "/api/system?endpoint=version"
+    },
+    {
+      "source": "/api/ip-location",
+      "destination": "/api/system?endpoint=ip-location"
+    },
+    {
+      "source": "/api/journals",
+      "destination": "/api/profile-content?section=journals"
+    },
+    {
+      "source": "/api/events",
+      "destination": "/api/profile-content?section=events"
+    },
+    {
       "source": "/api/cleanup-expired",
-      "destination": "/api/cron/cleanup-expired?source=http_trigger"
+      "destination": "/api/cleanup?source=http_trigger"
+    },
+    {
+      "source": "/api/cron/cleanup-expired",
+      "destination": "/api/cleanup?source=vercel_cron"
     },
     {
       "source": "/api/verification/create",
@@ -119,7 +155,7 @@
   ],
   "crons": [
     {
-      "path": "/api/cron/cleanup-expired",
+      "path": "/api/cleanup",
       "schedule": "0 3 * * *"
     }
   ]
