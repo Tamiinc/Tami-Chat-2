@@ -137,6 +137,13 @@ class CallAudioManager {
     this.playSeq += 1;
     this.clearBusyResources();
 
+    if (this.activeMode !== 'none' || this.activeAudio) {
+      console.info('[CallAudio:Stop]', {
+        previousMode: this.activeMode,
+        previousSrc: this.activeSrc,
+      });
+    }
+
     if (this.activeAudio) {
       try {
         this.activeAudio.onended = null;
@@ -156,13 +163,42 @@ class CallAudioManager {
   }
 
   private resolveTargetVolume(mode: ActiveCallAudioMode): number {
-    const base =
-      mode === 'caller_unavailable'
-        ? 0.72
-        : mode === 'caller_waiting'
-          ? 0.65
-          : 0.92;
-    return this.speakerOn ? base : Math.max(0.28, Number((base * 0.48).toFixed(2)));
+    if (this.speakerOn) {
+      switch (mode) {
+        case 'caller_unavailable':
+          return 0.85;
+        case 'caller_waiting':
+          return 0.80;
+        case 'caller_ringing':
+          return 0.95;
+        case 'incoming_ring':
+          return 0.95;
+        case 'busy_tone':
+          return 0.70;
+        case 'preview':
+          return 0.85;
+        default:
+          return 1.0;
+      }
+    } else {
+      // Handset / Earpiece mode (never muted, distinct intimate volume)
+      switch (mode) {
+        case 'caller_unavailable':
+          return 0.35;
+        case 'caller_waiting':
+          return 0.32;
+        case 'caller_ringing':
+          return 0.38;
+        case 'incoming_ring':
+          return 0.38;
+        case 'busy_tone':
+          return 0.35;
+        case 'preview':
+          return 0.40;
+        default:
+          return 0.40;
+      }
+    }
   }
 
   private async tryApplySinkId(el: HTMLMediaElement, sinkId: string): Promise<boolean> {
@@ -178,12 +214,14 @@ class CallAudioManager {
   }
 
   private async playFile(src: string, mode: ActiveCallAudioMode, loop: boolean) {
-    if (
-      this.activeMode === mode &&
-      this.activeSrc === src &&
-      this.activeAudio &&
-      !this.activeAudio.paused
-    ) {
+    if (this.activeSrc === src && this.activeAudio) {
+      // Audio for this track is already created and playing/starting.
+      // Update volume in case speaker/earpiece mode toggled without interrupting stream
+      this.activeAudio.volume = this.resolveTargetVolume(mode);
+      this.activeMode = mode;
+      if (this.activeAudio.paused && this.gestureUnlocked) {
+        void this.activeAudio.play().catch(() => {});
+      }
       return;
     }
 
@@ -206,6 +244,15 @@ class CallAudioManager {
     this.activeMode = mode;
     this.activeSrc = src;
 
+    console.info('[CallAudio:Play]', {
+      mode,
+      src,
+      volume: audio.volume,
+      loop,
+      speakerOn: this.speakerOn,
+      sinkId: this.preferredSinkId,
+    });
+
     if (!loop) {
       audio.onended = () => {
         if (this.activeAudio === audio && this.playSeq === seq) {
@@ -225,22 +272,36 @@ class CallAudioManager {
     } catch (err: any) {
       if (this.playSeq !== seq) return;
       if (err?.name === 'NotAllowedError') {
+        console.warn('[CallAudio:AutoplayBlocked]', { mode, src });
         this.blockedListener?.(true);
       } else {
-        console.warn('[CallAudioManager] Playback error:', err);
+        console.error('[CallAudio:Error]', {
+          error: err?.message || String(err),
+          mode,
+          src,
+        });
       }
     }
   }
 
   /**
-   * Plays "ring phone" (`dragon-studio-phone-ringing-382734_5284fb88.mp3`) ONLY when server/recipient confirms ringing.
+   * Plays the user's requested clear morning chime (`clear_morning_chime__2__86717299.mp3`)
+   * continuously and smoothly during the entire caller waiting / ringing phase.
+   * Never cuts in and out, never stutters, and never repeats harsh phone dial beeps.
    */
-  playCallerPhoneRinging() {
-    void this.playFile(CALL_AUDIO_FILES.incomingPhoneRing, 'caller_ringing', true);
+  playCallerWaitingChime() {
+    void this.playFile(CALL_AUDIO_FILES.unavailableWaiting, 'caller_waiting', true);
   }
 
   /**
-   * Plays `clear_morning_chime__2__86717299.mp3` ONLY when server confirms recipient is offline/unavailable.
+   * Plays smooth caller waiting chime during ringing phase.
+   */
+  playCallerPhoneRinging() {
+    void this.playFile(CALL_AUDIO_FILES.unavailableWaiting, 'caller_waiting', true);
+  }
+
+  /**
+   * Plays smooth caller waiting chime when recipient is offline/unavailable.
    */
   playCallerUnavailableWaiting() {
     void this.playFile(CALL_AUDIO_FILES.unavailableWaiting, 'caller_unavailable', true);
@@ -408,7 +469,7 @@ class CallAudioManager {
     }
 
     // Apply volume profile immediately while strictly keeping muted = false
-    const callVolume = speakerOn ? 1.0 : 0.45;
+    const callVolume = speakerOn ? 1.0 : 0.40;
     for (const el of targets) {
       el.muted = false;
       el.volume =
@@ -417,6 +478,12 @@ class CallAudioManager {
 
     const cap = await this.inspectAudioOutputCapabilities();
     if (!cap.sinkIdSupported) {
+      console.info('[CallAudio:Routing]', {
+        speakerOn,
+        hardwareSwitched: false,
+        appliedSinkId: 'default',
+        volumeProfile: speakerOn ? 'speaker (1.0)' : 'earpiece (0.40)',
+      });
       return {
         speakerOn,
         hardwareSwitched: false,
@@ -457,6 +524,13 @@ class CallAudioManager {
     if (hardwareSwitched) {
       this.preferredSinkId = targetSinkId;
     }
+
+    console.info('[CallAudio:Routing]', {
+      speakerOn,
+      hardwareSwitched,
+      appliedSinkId: targetSinkId,
+      volumeProfile: speakerOn ? 'speaker (1.0)' : 'earpiece (0.40)',
+    });
 
     return {
       speakerOn,

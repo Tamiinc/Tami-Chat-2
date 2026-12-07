@@ -30,8 +30,9 @@ export interface ServerCallAvailabilityResult {
 }
 
 /**
- * Queries the backend (`/api/call-availability`) to authoritatively confirm whether
- * the callee is online/reachable, busy in another call, or offline/unavailable.
+ * Queries the backend (`/api/call-availability` or `/api/calls?action=availability`)
+ * with a strict 1200ms timeout, falling back instantly to direct Firestore presence
+ * so the caller is NEVER stuck in CONNECTING.
  * Never infers `unavailable` merely because a callee has not answered yet.
  */
 export async function checkServerCallAvailability(
@@ -41,45 +42,64 @@ export async function checkServerCallAvailability(
   const user = auth.currentUser;
   if (!user) return null;
 
-  try {
-    const idToken = await user.getIdToken();
-    const res = await fetch('/api/call-availability', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ calleeId }),
-    });
-    if (res.ok) {
-      const data = (await res.json().catch(() => null)) as any;
-      if (
-        data &&
-        (data.availability === 'online' ||
-          data.availability === 'busy' ||
-          data.availability === 'unavailable')
-      ) {
-        return {
-          availability: data.availability,
-          isOnline: Boolean(data.isOnline),
-          inCall: Boolean(data.inCall),
-          reason: typeof data.reason === 'string' ? data.reason : undefined,
-          source: 'server_presence',
-        };
+  // Run API check with strict 1200ms timeout
+  const apiPromise = (async (): Promise<ServerCallAvailabilityResult | null> => {
+    try {
+      const idToken = await user.getIdToken();
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 1200);
+
+      const res = await fetch('/api/calls?action=availability', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ calleeId }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as any;
+        if (
+          data &&
+          (data.availability === 'online' ||
+            data.availability === 'busy' ||
+            data.availability === 'unavailable')
+        ) {
+          return {
+            availability: data.availability,
+            isOnline: Boolean(data.isOnline),
+            inCall: Boolean(data.inCall),
+            reason: typeof data.reason === 'string' ? data.reason : undefined,
+            source: 'server_presence',
+          };
+        }
       }
+    } catch {
+      // Fall through to instant direct Firestore presence snapshot
     }
-  } catch {
-    // Fall back cleanly to direct Firestore presence read if API route unavailable
-  }
+    return null;
+  })();
 
   const snap = await getUserPresenceSnapshot(calleeId);
-  if (!snap) return null;
-  return {
-    availability: !snap.isOnline ? 'unavailable' : snap.inCall ? 'busy' : 'online',
-    isOnline: snap.isOnline,
-    inCall: snap.inCall,
-    source: 'firestore_fallback',
-  };
+  const directFallback: ServerCallAvailabilityResult | null = snap
+    ? {
+        availability: !snap.isOnline ? 'unavailable' : snap.inCall ? 'busy' : 'online',
+        isOnline: snap.isOnline,
+        inCall: snap.inCall,
+        source: 'firestore_fallback',
+      }
+    : null;
+
+  // If direct snapshot says unavailable or busy, or if API finishes quickly, use the most authoritative result
+  const apiResult = await Promise.race([
+    apiPromise,
+    new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1000)),
+  ]);
+
+  return apiResult || directFallback;
 }
 
 /**
@@ -110,7 +130,7 @@ export async function getUserPresenceSnapshot(
 }
 
 /**
- * Requests a LiveKit Access Token from the backend (/api/livekit-token),
+ * Requests a LiveKit Access Token from the backend (/api/livekit-token or /api/calls?action=token),
  * authenticating with the current user's verified Firebase ID Token.
  */
 export async function fetchLiveKitToken(
@@ -124,7 +144,7 @@ export async function fetchLiveKitToken(
   }
 
   const idToken = await user.getIdToken();
-  const res = await fetch('/api/livekit-token', {
+  const res = await fetch('/api/calls?action=token', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -147,10 +167,11 @@ export async function fetchLiveKitToken(
 
 /**
  * Initiates an outgoing 1-1 or group call in Firestore.
- * Always starts in `initiating` (CONNECTING) unless server presence confirms
- * the callee is currently busy in another active call.
- * Transitions to `ringing` once the callee's active client confirms delivery via `ackCallDelivered`,
- * or to `unavailable` ONLY when server confirms the recipient is offline/unreachable.
+ * Sets the authoritative initial status based on real server presence:
+ * - If callee is busy in another call: status = 'busy'
+ * - If callee is confirmed offline/stale: status = 'unavailable'
+ * - If callee is confirmed online: status = 'ringing'
+ * - Fallback while handshake completes: status = 'initiating' (resolves < 800ms)
  */
 export async function initiateCall(params: {
   callerId: string;
@@ -186,8 +207,16 @@ export async function initiateCall(params: {
   const roomName = `tami-${conversationId ? conversationId.slice(0, 10) : 'room'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
   const serverCheck = !isGroup ? await checkServerCallAvailability(calleeId) : null;
-  const calleeBusy = Boolean(serverCheck?.availability === 'busy');
-  const initialStatus: CallStatus = calleeBusy ? 'busy' : 'initiating';
+  const initialStatus: CallStatus = isGroup
+    ? 'ringing'
+    : serverCheck?.availability === 'busy'
+      ? 'busy'
+      : serverCheck?.availability === 'unavailable'
+        ? 'unavailable'
+        : serverCheck?.availability === 'online'
+          ? 'ringing'
+          : 'initiating';
+
   const nowMs = Date.now();
 
   try {
@@ -206,9 +235,10 @@ export async function initiateCall(params: {
       status: initialStatus,
       createdAt: serverTimestamp(),
       createdAtMs: nowMs,
+      ringingAtMs: initialStatus === 'ringing' ? nowMs : null,
     });
 
-    if (calleeBusy) {
+    if (initialStatus === 'busy') {
       await recordCallHistory({
         callId: ref.id,
         conversationId,
@@ -244,6 +274,7 @@ export async function initiateCall(params: {
       status: initialStatus,
       createdAt: nowMs,
       createdAtMs: nowMs,
+      ringingAtMs: initialStatus === 'ringing' ? nowMs : undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, CALLS_COLLECTION);

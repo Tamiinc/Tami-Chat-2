@@ -446,7 +446,9 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
     if (status !== 'initiating') return;
 
     let active = true;
-    const timer = window.setTimeout(async () => {
+
+    // Fast check: resolves immediately without waiting
+    void (async () => {
       if (!active || isTerminatedOrUnmountedRef.current) return;
       const serverCheck = await checkServerCallAvailability(peerId);
       if (!active || isTerminatedOrUnmountedRef.current || !serverCheck) return;
@@ -459,18 +461,29 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
 
       if (serverCheck.availability === 'unavailable') {
         setCalleeOfflineHint(true);
-        // Only transition to `unavailable` while still in initial `initiating` handshake
         if (latestStatusRef.current === 'initiating') {
           await updateCallStatus(call.id, 'unavailable');
         }
-      } else {
+      } else if (serverCheck.availability === 'online') {
         setCalleeOfflineHint(false);
+        if (latestStatusRef.current === 'initiating') {
+          await updateCallStatus(call.id, 'ringing', { ringingAtMs: Date.now() });
+        }
       }
-    }, SERVER_UNAVAILABLE_CONFIRM_DELAY_MS);
+    })();
+
+    // Safety fallback: if handshake is still in `initiating` after 2000ms, default to ringing so caller is never stranded
+    const fallbackTimer = window.setTimeout(async () => {
+      if (!active || isTerminatedOrUnmountedRef.current) return;
+      if (latestStatusRef.current === 'initiating') {
+        setCalleeOfflineHint(false);
+        await updateCallStatus(call.id, 'ringing', { ringingAtMs: Date.now() });
+      }
+    }, 2000);
 
     return () => {
       active = false;
-      window.clearTimeout(timer);
+      window.clearTimeout(fallbackTimer);
     };
   }, [
     isCaller,
@@ -478,7 +491,6 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
     call.id,
     call.isGroup,
     status,
-    callState.status,
     diagnosticOverride?.skipSideEffects,
   ]);
 
@@ -569,71 +581,52 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
     };
   }, [diagnosticOverride?.skipSideEffects]);
 
-  // Strict Call State Audio Matrix (zero overlapping audio sources)
+  // Strict Call State Audio Matrix (zero stutter, single continuous waiting stream)
   useEffect(() => {
     if (diagnosticOverride?.skipSideEffects) return;
 
-    if (status === 'initiating') {
-      // CONNECTING: No waiting music yet
+    if (isCaller) {
+      // Caller side: seamless waiting chime plays continuously during initiating, ringing, and unavailable
+      if (status === 'initiating' || status === 'ringing' || status === 'unavailable') {
+        callAudioManager.playCallerWaitingChime();
+        return;
+      }
+
+      if (status === 'busy') {
+        callAudioManager.playBusyTone();
+        return;
+      }
+
+      // ANSWERED (`connecting`, `connected`, `reconnecting`) or TERMINAL (`ended`, `rejected`, `missed`, `failed`)
       callAudioManager.stopAll();
       return;
     }
 
-    if (status === 'ringing') {
-      if (isCaller) {
-        callAudioManager.playCallerPhoneRinging();
-      } else {
-        callAudioManager.playIncomingRing();
-      }
+    // Callee side: ringtone plays when receiving an invitation until accepted or rejected
+    if (status === 'ringing' || status === 'initiating' || status === 'unavailable') {
+      callAudioManager.playIncomingRing();
       return;
     }
 
-    if (status === 'unavailable') {
-      if (isCaller) {
-        callAudioManager.playCallerUnavailableWaiting();
-      } else {
-        callAudioManager.stopAll();
-      }
-      return;
-    }
-
-    if (status === 'busy') {
-      if (isCaller) {
-        callAudioManager.playBusyTone();
-      } else {
-        callAudioManager.stopAll();
-      }
-      return;
-    }
-
-    // ANSWERED (`connecting` / `connected` / `reconnecting`), `rejected`, `ended`, `missed`, `failed`
     callAudioManager.stopAll();
   }, [status, isCaller, diagnosticOverride?.skipSideEffects]);
 
-  // 2-minute (120 seconds) unanswered timeout + smooth countdown
+  // 2-minute (120 seconds) unanswered timeout: automatically marks call as missed if peer never answers
   useEffect(() => {
     if (diagnosticOverride?.skipSideEffects) return;
     if (!isCaller || (status !== 'ringing' && status !== 'initiating' && status !== 'unavailable')) {
       return;
     }
 
-    const tickInterval = window.setInterval(() => {
-      const elapsedMs = Date.now() - ringStartedAtRef.current;
-      const remainSec = Math.max(0, Math.ceil((RING_TIMEOUT_MS - elapsedMs) / 1000));
-      setRemainingRingSec(remainSec);
-    }, 250);
-
     const remainingTotalMs = Math.max(
       0,
       RING_TIMEOUT_MS - (Date.now() - ringStartedAtRef.current)
     );
     const timeout = window.setTimeout(async () => {
-      setRemainingRingSec(0);
       await updateCallStatus(call.id, 'missed', { endedAtMs: Date.now() });
     }, remainingTotalMs);
 
     return () => {
-      window.clearInterval(tickInterval);
       window.clearTimeout(timeout);
     };
   }, [isCaller, status, call.id, diagnosticOverride?.skipSideEffects]);
@@ -735,6 +728,10 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
           const list = Array.from(room.remoteParticipants.values());
           setRemoteParticipants(list);
           syncRemoteVideoStage(list);
+          if (room.localParticipant) {
+            setMicMuted(!room.localParticipant.isMicrophoneEnabled);
+            setCamOff(!room.localParticipant.isCameraEnabled);
+          }
         };
 
         room.on(RoomEvent.Connected, async () => {
@@ -1298,7 +1295,7 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
             onClick={toggleMic}
             aria-label={micMuted ? 'Bật micro' : 'Tắt micro'}
             className={`w-12 h-12 rounded-full flex items-center justify-center ${
-              micMuted ? 'bg-white text-[#FF1600]' : 'bg-white/20 text-white hover:bg-white/30'
+              micMuted ? 'bg-[#FF1600] text-white shadow-md' : 'bg-white/20 text-white hover:bg-white/30'
             }`}
           >
             {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
@@ -1609,7 +1606,6 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
                   }`}
                 >
                   {statusText}
-                  {isCaller && isWaitingPhase ? ` · ${formatDuration(remainingRingSec)}` : ''}
                 </p>
 
                 {!isTerminal && (
@@ -1637,7 +1633,6 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
                 <p className="text-lg font-bold text-white drop-shadow-md">{peerName}</p>
                 <p className="text-xs sm:text-sm font-semibold text-white/90 tabular-nums drop-shadow-sm">
                   {statusText}
-                  {isCaller && isWaitingPhase ? ` · ${formatDuration(remainingRingSec)}` : ''}
                 </p>
               </div>
             </div>
@@ -1794,12 +1789,12 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
                 <CallPressButton
                   type="button"
                   onClick={toggleMic}
-                  aria-label={dict.calls.micBtn}
+                  aria-label={micMuted ? 'Đã tắt mic' : dict.calls.micBtn}
                   aria-pressed={micMuted}
                   className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center ${
                     micMuted
-                      ? 'bg-white text-[#FF1600]'
-                      : 'bg-black/35 hover:bg-black/50 backdrop-blur-md border border-white/25 text-white'
+                      ? 'bg-[#FF1600] text-white shadow-lg'
+                      : 'bg-white/20 hover:bg-white/30 backdrop-blur-md border border-white/25 text-white'
                   }`}
                 >
                   {micMuted ? (
@@ -1809,7 +1804,7 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
                   )}
                 </CallPressButton>
                 <span className="text-[11px] sm:text-xs font-semibold text-white whitespace-nowrap drop-shadow-sm">
-                  {dict.calls.micBtn}
+                  {micMuted ? 'Đã tắt mic' : dict.calls.micBtn}
                 </span>
               </div>
 
@@ -1818,7 +1813,7 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
                 <CallPressButton
                   type="button"
                   onClick={toggleCam}
-                  aria-label={dict.calls.camBtn}
+                  aria-label={camOff ? 'Camera tắt' : dict.calls.camBtn}
                   aria-pressed={!camOff}
                   className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center ${
                     !camOff
@@ -1833,7 +1828,7 @@ export function CallModal({ call, onClose, diagnosticOverride }: CallModalProps)
                   )}
                 </CallPressButton>
                 <span className="text-[11px] sm:text-xs font-semibold text-white whitespace-nowrap drop-shadow-sm">
-                  {dict.calls.camBtn}
+                  {camOff ? 'Camera tắt' : dict.calls.camBtn}
                 </span>
               </div>
 
