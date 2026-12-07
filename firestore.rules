@@ -1168,7 +1168,7 @@ service cloud.firestore {
                     && request.resource.data.participantIds.size() >= 2
                     && request.auth.uid in request.resource.data.participantIds
                     && request.resource.data.calleeId in request.resource.data.participantIds
-                    && request.resource.data.status in ['initiating', 'ringing', 'busy']
+                    && request.resource.data.status in ['initiating', 'ringing', 'unavailable', 'busy']
                     && request.resource.data.isGroup is bool
                     && request.resource.data.isVideo is bool
                     && request.resource.data.keys().hasOnly([
@@ -1190,7 +1190,7 @@ service cloud.firestore {
                       'endedAtMs', 'durationSeconds', 'failureReason', 'updatedAt'
                     ])
                     && request.resource.data.status in [
-                      'initiating', 'ringing', 'connecting', 'connected', 'reconnecting',
+                      'initiating', 'ringing', 'unavailable', 'connecting', 'connected', 'reconnecting',
                       'ended', 'rejected', 'missed', 'busy', 'failed'
                     ];
 
@@ -1207,7 +1207,7 @@ service cloud.firestore {
                     && request.resource.data.participantIds.size() >= 2
                     && request.auth.uid in request.resource.data.participantIds
                     && request.resource.data.status in [
-                      'ringing', 'connecting', 'connected', 'ended', 'rejected', 'missed', 'busy', 'failed'
+                      'ringing', 'unavailable', 'connecting', 'connected', 'ended', 'rejected', 'missed', 'busy', 'failed'
                     ]
                     && request.resource.data.keys().hasOnly([
                       'callId', 'conversationId', 'callerId', 'callerName', 'callerAvatar',

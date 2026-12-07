@@ -1354,6 +1354,99 @@ html:not(.dark) .tami-ios-toggle.is-off {
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
+/* TAMI Call Screen: Layered Red-Orange-Yellow Gradient (#FFF700, #FFB300, #FF6500, #FF1600) */
+.tami-call-brand-bg {
+  background-color: #ff1600;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(18, 5, 2, 0.34) 0%,
+      rgba(18, 5, 2, 0.08) 28%,
+      rgba(18, 5, 2, 0.14) 64%,
+      rgba(18, 5, 2, 0.46) 100%
+    ),
+    radial-gradient(circle at 82% 14%, rgba(255, 247, 0, 0.62) 0%, rgba(255, 179, 0, 0.32) 34%, transparent 66%),
+    radial-gradient(circle at 18% 82%, rgba(180, 12, 0, 0.78) 0%, rgba(255, 22, 0, 0.44) 44%, transparent 74%),
+    radial-gradient(circle at 50% 42%, rgba(255, 179, 0, 0.46) 0%, rgba(255, 101, 0, 0.28) 48%, transparent 78%),
+    linear-gradient(148deg, #ff1600 0%, #ff6500 44%, #ffb300 82%, #fff700 100%);
+}
+
+@keyframes tamiCallGlowDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(-2%, 2.5%, 0) scale(1.06);
+    opacity: 0.92;
+  }
+}
+
+.tami-call-brand-glow {
+  position: absolute;
+  inset: -12%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 75% 22%, rgba(255, 247, 0, 0.38) 0%, rgba(255, 179, 0, 0.16) 34%, transparent 62%),
+    radial-gradient(circle at 25% 76%, rgba(255, 22, 0, 0.48) 0%, rgba(255, 101, 0, 0.22) 38%, transparent 68%);
+  filter: blur(28px);
+  will-change: transform, opacity;
+  animation: tamiCallGlowDrift 14s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tami-call-brand-glow {
+    animation: none;
+  }
+}
+
+/* Physical Press / Depth Effect for All Call Control Buttons */
+.tami-call-btn {
+  position: relative;
+  transform: scale(1);
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease,
+    filter 120ms ease,
+    background-color 150ms ease;
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.30),
+    0 2px 6px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tami-call-btn:focus-visible {
+  outline: 2.5px solid rgba(255, 255, 255, 0.94);
+  outline-offset: 3px;
+}
+
+.tami-call-btn:not(:disabled):active,
+.tami-call-btn[data-pressed='true']:not(:disabled) {
+  transform: scale(0.92);
+  filter: brightness(1.1);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.26),
+    inset 0 2px 5px rgba(0, 0, 0, 0.24);
+}
+
+.tami-call-btn-end {
+  box-shadow:
+    0 12px 28px rgba(185, 16, 0, 0.52),
+    0 3px 8px rgba(0, 0, 0, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.tami-call-btn-end:not(:disabled):active,
+.tami-call-btn-end[data-pressed='true']:not(:disabled) {
+  transform: scale(0.92);
+  filter: brightness(1.08);
+  box-shadow:
+    0 3px 10px rgba(185, 16, 0, 0.42),
+    inset 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
 /* =========================================================
    TAMI INTELLIGENCE: First-Screen Startup Sequence
    ========================================================= */

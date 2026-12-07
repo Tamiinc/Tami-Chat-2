@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleLiveKitTokenRequest } from './lib/server/livekitToken.js';
+import { handleCallAvailabilityRequest } from './lib/server/callAvailabilityHandler.js';
 import { handleCleanupExpiredRequest } from './lib/server/cleanupExpiredMessages.js';
 import { handleAiRouterRequest } from './lib/server/aiRouter.js';
 import { handlePostsRequest } from './lib/server/postsHandler.js';
@@ -29,6 +30,23 @@ async function startServer() {
       httpMethod: req.method.toUpperCase(),
       headers: req.headers as Record<string, string | string[] | undefined>,
       body: req.method === 'POST' ? JSON.stringify(req.body ?? {}) : null,
+    });
+
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) {
+        res.setHeader(k, v);
+      }
+    }
+    return res.status(result.statusCode).send(result.body);
+  });
+
+  // Authoritative callee availability verification endpoint for smart waiting chime vs ringing routing
+  app.all('/api/call-availability', async (req, res) => {
+    const result = await handleCallAvailabilityRequest({
+      httpMethod: req.method.toUpperCase(),
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      body: req.method === 'POST' ? JSON.stringify(req.body ?? {}) : null,
+      bodyObj: req.method === 'POST' ? req.body : undefined,
     });
 
     if (result.headers) {

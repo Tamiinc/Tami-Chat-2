@@ -640,6 +640,7 @@ export interface ChatConversation {
 export type CallStatus =
   | 'initiating'
   | 'ringing'
+  | 'unavailable'
   | 'connecting'
   | 'connected'
   | 'reconnecting'

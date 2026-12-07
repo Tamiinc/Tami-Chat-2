@@ -175,7 +175,9 @@ export function SettingsPage() {
     );
   };
 
-  const handlePreview = (key: 'incomingMelodic' | 'callerWaiting' | 'incomingPhoneRing') => {
+  const handlePreview = (
+    key: 'incomingMelodic' | 'callerWaiting' | 'incomingPhoneRing' | 'unavailableWaiting'
+  ) => {
     if (previewingSound === key) {
       callAudioManager.stopAll();
       setPreviewingSound(null);
@@ -710,8 +712,9 @@ export function SettingsPage() {
         <div className="divide-y divide-[var(--tami-divider)] text-xs">
           {[
             { key: 'incomingMelodic' as const, label: 'Âm thanh 1 — Cuộc gọi đến (rooftop_lemonade.mp3)' },
-            { key: 'callerWaiting' as const, label: 'Âm thanh 2 — Nhạc chờ người gọi (amber_morning_air.mp3)' },
+            { key: 'callerWaiting' as const, label: 'Âm thanh 2 — Nhạc chờ dự phòng (amber_morning_air.mp3)' },
             { key: 'incomingPhoneRing' as const, label: 'Âm thanh 3 — Nhạc chuông đổ chuông (phone-ringing.mp3)' },
+            { key: 'unavailableWaiting' as const, label: 'Âm thanh 4 — Nhạc chờ người nhận ngoại tuyến (clear_morning_chime.mp3)' },
           ].map((track) => {
             const playing = previewingSound === track.key;
             return (

@@ -10,11 +10,12 @@ const SAFE_ROOM_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 const ACTIVE_CALL_STATUSES = new Set([
   'initiating',
   'ringing',
+  'unavailable',
   'connecting',
   'connected',
   'reconnecting',
 ]);
-const RINGING_MAX_AGE_MS = 120_000;
+const RINGING_MAX_AGE_MS = 125_000;
 
 let cachedCerts: Record<string, string> = {};
 let certsExpireAt = 0;
@@ -166,7 +167,7 @@ async function verifyCallParticipation(
   const createdAtMs =
     typeof createdRaw === 'string' || typeof createdRaw === 'number' ? Number(createdRaw) : NaN;
   if (
-    (docStatus === 'initiating' || docStatus === 'ringing') &&
+    (docStatus === 'initiating' || docStatus === 'ringing' || docStatus === 'unavailable') &&
     Number.isFinite(createdAtMs) &&
     Date.now() - createdAtMs > RINGING_MAX_AGE_MS
   ) {

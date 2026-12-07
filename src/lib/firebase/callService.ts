@@ -16,9 +16,71 @@ import type { CallHistoryItem, CallSession, CallStatus } from '@/src/types/tami'
 const CALLS_COLLECTION = 'active_calls';
 const CALL_HISTORY_COLLECTION = 'call_history';
 const PRESENCE_STALE_MS = 65_000;
-const INCOMING_CALL_MAX_AGE_MS = 35_000;
+export const CALL_RING_TIMEOUT_MS = 120_000;
+const INCOMING_CALL_MAX_AGE_MS = 125_000;
 
 export type { CallSession, CallStatus, CallHistoryItem };
+
+export interface ServerCallAvailabilityResult {
+  availability: 'online' | 'busy' | 'unavailable';
+  isOnline: boolean;
+  inCall: boolean;
+  reason?: string;
+  source: 'server_presence' | 'firestore_fallback';
+}
+
+/**
+ * Queries the backend (`/api/call-availability`) to authoritatively confirm whether
+ * the callee is online/reachable, busy in another call, or offline/unavailable.
+ * Never infers `unavailable` merely because a callee has not answered yet.
+ */
+export async function checkServerCallAvailability(
+  calleeId: string
+): Promise<ServerCallAvailabilityResult | null> {
+  if (!calleeId) return null;
+  const user = auth.currentUser;
+  if (!user) return null;
+
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/call-availability', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ calleeId }),
+    });
+    if (res.ok) {
+      const data = (await res.json().catch(() => null)) as any;
+      if (
+        data &&
+        (data.availability === 'online' ||
+          data.availability === 'busy' ||
+          data.availability === 'unavailable')
+      ) {
+        return {
+          availability: data.availability,
+          isOnline: Boolean(data.isOnline),
+          inCall: Boolean(data.inCall),
+          reason: typeof data.reason === 'string' ? data.reason : undefined,
+          source: 'server_presence',
+        };
+      }
+    }
+  } catch {
+    // Fall back cleanly to direct Firestore presence read if API route unavailable
+  }
+
+  const snap = await getUserPresenceSnapshot(calleeId);
+  if (!snap) return null;
+  return {
+    availability: !snap.isOnline ? 'unavailable' : snap.inCall ? 'busy' : 'online',
+    isOnline: snap.isOnline,
+    inCall: snap.inCall,
+    source: 'firestore_fallback',
+  };
+}
 
 /**
  * Fetches latest peer presence state once to surface offline/online/busy state in call UI.
@@ -85,9 +147,10 @@ export async function fetchLiveKitToken(
 
 /**
  * Initiates an outgoing 1-1 or group call in Firestore.
- * Always starts in `initiating` ("Đang nối máy đến người nhận") unless the callee's
- * presence explicitly confirms they are currently busy in another active call.
- * Transitions to `ringing` ONLY once the callee's active client confirms delivery via `ackCallDelivered`.
+ * Always starts in `initiating` (CONNECTING) unless server presence confirms
+ * the callee is currently busy in another active call.
+ * Transitions to `ringing` once the callee's active client confirms delivery via `ackCallDelivered`,
+ * or to `unavailable` ONLY when server confirms the recipient is offline/unreachable.
  */
 export async function initiateCall(params: {
   callerId: string;
@@ -122,8 +185,8 @@ export async function initiateCall(params: {
     participantIds && participantIds.length > 0 ? participantIds : [callerId, calleeId];
   const roomName = `tami-${conversationId ? conversationId.slice(0, 10) : 'room'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-  const calleePresence = !isGroup ? await getUserPresenceSnapshot(calleeId) : null;
-  const calleeBusy = Boolean(calleePresence?.isOnline && calleePresence?.inCall);
+  const serverCheck = !isGroup ? await checkServerCallAvailability(calleeId) : null;
+  const calleeBusy = Boolean(serverCheck?.availability === 'busy');
   const initialStatus: CallStatus = calleeBusy ? 'busy' : 'initiating';
   const nowMs = Date.now();
 
@@ -189,8 +252,8 @@ export async function initiateCall(params: {
 }
 
 /**
- * Called by the recipient's active device the instant an `initiating` invitation arrives,
- * confirming live connectivity & delivery so the caller switches from "Đang nối máy" to "Đang đổ chuông".
+ * Called by the recipient's active device the instant an `initiating` or `unavailable` invitation arrives,
+ * confirming live connectivity & delivery so the caller switches from connecting/waiting chime to ringing.
  */
 export async function ackCallDelivered(callId: string): Promise<void> {
   const now = Date.now();
@@ -201,7 +264,7 @@ export async function ackCallDelivered(callId: string): Promise<void> {
 }
 
 /**
- * Subscribes to all active incoming call invitations (`initiating` or `ringing`) for the current user.
+ * Subscribes to all active incoming call invitations (`initiating`, `ringing`, or `unavailable`) for the current user.
  */
 export function subscribeIncomingCalls(
   userId: string,
@@ -220,7 +283,9 @@ export function subscribeIncomingCalls(
         .map((d) => ({ id: d.id, ...(d.data() as any) } as CallSession))
         .filter((c) => {
           if (c.callerId === userId) return false;
-          if (c.status !== 'initiating' && c.status !== 'ringing') return false;
+          if (c.status !== 'initiating' && c.status !== 'ringing' && c.status !== 'unavailable') {
+            return false;
+          }
           const createdMs =
             typeof c.createdAtMs === 'number'
               ? c.createdAtMs

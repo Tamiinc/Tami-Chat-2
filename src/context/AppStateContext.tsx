@@ -530,7 +530,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     if (!isAuthenticated || !currentUser.id) return;
     const isBusyInCall = Boolean(
       activeCall &&
-        ['initiating', 'ringing', 'connecting', 'connected', 'reconnecting'].includes(
+        ['initiating', 'ringing', 'unavailable', 'connecting', 'connected', 'reconnecting'].includes(
           activeCall.status
         )
     );
@@ -780,7 +780,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
     const acknowledgeIfNeeded = (call: CallSession) => {
       if (
-        call.status === 'initiating' &&
+        (call.status === 'initiating' || call.status === 'unavailable') &&
         typeof navigator !== 'undefined' &&
         navigator.onLine !== false &&
         !ackedCallIdsRef.current.has(call.id)
@@ -790,7 +790,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const LIVE_STATUSES = ['initiating', 'ringing', 'connecting', 'connected', 'reconnecting'];
+    const LIVE_STATUSES = [
+      'initiating',
+      'ringing',
+      'unavailable',
+      'connecting',
+      'connected',
+      'reconnecting',
+    ];
 
     const unsubCalls = subscribeIncomingCalls(currentUser.id, (incomingList) => {
       if (incomingList.length === 0) return;
@@ -807,7 +814,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           // Handle simultaneous outgoing + incoming calls between the same two accounts
           if (
             prev.callerId === currentUser.id &&
-            (prev.status === 'initiating' || prev.status === 'ringing') &&
+            (prev.status === 'initiating' ||
+              prev.status === 'ringing' ||
+              prev.status === 'unavailable') &&
             inc.callerId === prev.calleeId
           ) {
             const incMs = inc.createdAtMs || 0;
@@ -1186,7 +1195,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     }
     if (
       activeCall &&
-      ['initiating', 'ringing', 'connecting', 'connected', 'reconnecting'].includes(activeCall.status)
+      ['initiating', 'ringing', 'unavailable', 'connecting', 'connected', 'reconnecting'].includes(
+        activeCall.status
+      )
     ) {
       pushToast('Bạn đang ở trong một cuộc gọi khác. Vui lòng kết thúc trước khi gọi mới.', 'warning');
       return;
